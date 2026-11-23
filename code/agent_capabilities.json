@@ -1,30 +1,25 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-01-model-messages",
-    "number": 1,
-    "title": "客服全跑了，老板让你下楼接电话｜Message 输入输出",
-    "summary": "当前版本只是本地脚本，演示 system/user messages 如何交给模型，以及如何从真实模型响应里取出 assistant message。"
+    "id": "lesson-02-chat-service",
+    "number": 2,
+    "title": "你搭好 /chat 服务，让聊天框先能接进来｜Agent 对话接口",
+    "summary": "当前版本只开放 Agent 后端 /chat 入口、运行时身份字段和最小响应格式。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-01-model-messages"
-  },
-  "runtime": {
-    "type": "local_script",
-    "entrypoint": "main.py"
+    "version": "lesson-02-chat-service"
   },
   "endpoints": {
-    "health": false,
-    "chat": false,
+    "health": true,
+    "chat": true,
     "chat_resume": false,
     "trace": false,
     "eval_run": false
   },
   "features": {
-    "local_model_messages": true,
-    "chat": false,
-    "runtime_context": false,
+    "chat": true,
+    "runtime_context": true,
     "reasoning_summary": false,
     "reasoning_content": false,
     "structured_intent": false,
@@ -39,11 +34,9 @@
     "cost_summary": false
   },
   "disabled_reasons": {
-    "chat": "第 01 课只运行本地 main.py，不提供 HTTP /chat 接口。",
-    "runtime_context": "第 01 课还没有接入外部系统上下文。",
-    "reasoning_summary": "第 01 课只观察模型 message 输入输出，不生成公开执行摘要。",
-    "reasoning_content": "第 01 课不展示模型 hidden reasoning。",
-    "structured_intent": "结构化意图识别从第 04 课开始。",
+    "reasoning_summary": "当前版本只开放最小 /chat 接入，公开执行摘要从后续课程开始出现。",
+    "reasoning_content": "当前版本只开放 /chat 接入，不展示模型 reasoning_content。",
+    "structured_intent": "当前版本还没有开放结构化意图识别。",
     "rag_citations": "RAG 和引用来源还没有接入。",
     "tool_calls": "业务工具还没有接入。",
     "workflow": "售后工作流还没有接入。",
