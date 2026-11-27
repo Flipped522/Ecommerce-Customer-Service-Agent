@@ -10,9 +10,17 @@ from typing import Any
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 CAPABILITIES_PATH = BACKEND_DIR / "agent_capabilities.json"
-# 本地课程配置保存在项目根目录。
+# 课程所有 lesson 共享一份 course.env，分类模型和主模型都从这里读取配置。
 DEFAULT_COURSE_ENV_PATH = BACKEND_DIR.parent / "course.env"
-PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY"}
+PLACEHOLDER_API_KEYS = {
+    "",
+    "你的模型平台 Key",
+    "your-api-key",
+    "YOUR_API_KEY",
+    "sk-your-openai-compatible-key",
+    "your-api-key-here",
+    "replace-me",
+}
 
 
 def load_agent_capabilities() -> dict[str, Any]:
@@ -23,7 +31,7 @@ def load_agent_capabilities() -> dict[str, Any]:
 
 
 def load_course_env() -> Path | None:
-    """读取全课共享配置，让每节课不用重复声明模型 Key。"""
+    """读取全课共享配置，让分类模型和主模型共用 course.env。"""
 
     env_path = Path(os.getenv("AGENT_COURSE_ENV", str(DEFAULT_COURSE_ENV_PATH))).expanduser()
     if not env_path.exists():

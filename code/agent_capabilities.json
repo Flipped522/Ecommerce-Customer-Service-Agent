@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-03-llm-customer-boundary",
-    "number": 3,
-    "title": "第一版 AI 很会聊天，却一句业务都答不准｜LLM 客服边界",
-    "summary": "当前版本让 /chat 使用第一版 LLM 客服回答业务问题，但还没有接入活动、订单、物流、退款或工具事实。"
+    "id": "lesson-04-intent-structured-output",
+    "number": 4,
+    "title": "AI 说“我帮你处理”，售后却没收到退货请求｜结构化输出与意图识别",
+    "summary": "当前版本让 /chat 响应第一次返回 intent，并让真实大模型基于结构化意图生成克制客服回复。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-03-llm-customer-boundary"
+    "version": "lesson-04-intent-structured-output"
   },
   "endpoints": {
     "health": true,
@@ -22,7 +22,9 @@
     "runtime_context": true,
     "reasoning_summary": true,
     "reasoning_content": false,
-    "structured_intent": false,
+    "real_llm_answer": true,
+    "grounded_model_answer": true,
+    "structured_intent": true,
     "rag_citations": false,
     "tool_calls": false,
     "workflow": false,
@@ -35,7 +37,6 @@
   },
   "disabled_reasons": {
     "reasoning_content": "当前版本只展示公开执行摘要，不展示模型 reasoning_content。",
-    "structured_intent": "当前版本还没有开放结构化意图识别。",
     "rag_citations": "RAG 和引用来源还没有接入。",
     "tool_calls": "业务工具还没有接入。",
     "workflow": "售后工作流还没有接入。",

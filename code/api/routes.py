@@ -4,45 +4,35 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
 def create_router(agent_provider: Any) -> APIRouter:
-    """创建第 03 课的 API 路由，并把请求转交给当前 Agent 实例。"""
+    """创建第 04 课路由，让结构化意图能力留在 Agent 编排层。"""
 
-    # 课程重点：API 层保持薄，只依赖一个可替换的 Agent provider。
-    # 这样测试可以替换当前 Agent，后续课次也能在不改路由契约的情况下扩展内部能力。
+    # 课程重点：即使新增了意图识别，API 层仍然只做请求响应进出。
     router = APIRouter()
 
     @router.get("/health")
     def health() -> dict[str, str]:
         """返回当前 lesson 后端是否已启动。"""
 
-        return {"status": "ok", "lesson": "03"}
+        return {"status": "ok", "lesson": "04"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
-        """返回调试后台用于点亮或置灰面板的能力声明。"""
+        """返回调试后台可观察能力声明。"""
 
-        # capabilities 只服务调试后台能力开关，不参与 `/chat` 的业务判断。
         return load_agent_capabilities()
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """接收聊天请求并返回客服回复及公开摘要。"""
+        """接收聊天请求，并返回 answer 与第一版 intent 结构化结果。"""
 
-        # 路由层只负责请求和响应进出，真正的 Agent 逻辑放在 Lesson03Agent 里。
-        try:
-            return agent_provider().chat(request)
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="模型服务请求失败。") from exc
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise HTTPException(status_code=502, detail="模型服务返回了无法读取的回复。") from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        # 路由层保持薄，只把已校验的 ChatRequest 交给当前 Agent。
+        return agent_provider().chat(request)
 
     return router
