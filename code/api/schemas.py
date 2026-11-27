@@ -2,28 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 
+# reasoning_view 仍然只是调试后台的观察开关，不代表这一版已经有隐藏推理展示。
+ReasoningView = Literal["default", "off", "summary", "teaching"]
+
+
 class ChatRequest(BaseModel):
-    """调试后台发送给 `/chat` 的最小请求格式。"""
+    """小哲电商调用 `/chat` 时传入的请求格式。"""
 
     session_id: str = Field(..., description="当前对话会话 ID")
-    # runtime_* 是系统确认过的事实，不能让用户在聊天里自称会员或冒充身份。
+    # runtime_* 来自系统或调试后台选择的当前用户，不从用户聊天内容里推断。
     runtime_user_id: str = Field(..., description="调试后台当前选择的可信用户 ID")
     runtime_nickname: str | None = Field(default=None, description="调试后台当前选择的用户昵称")
     runtime_member_level: str | None = Field(default=None, description="调试后台当前选择的会员等级")
     runtime_risk_level: str | None = Field(default=None, description="调试后台当前选择的风险等级")
-    # user_message 才是真正交给模型的用户输入，必须和 runtime_* 分开放。
+    # user_message 是用户原话。当前版本会把它交给第一版 LLM 客服回答。
     user_message: str = Field(..., description="用户输入的问题")
+    reasoning_view: ReasoningView = "default"
+    debug: bool = True
     runtime_context: dict[str, Any] | None = None
 
 
 class ChatResponse(BaseModel):
-    """`/chat` 返回给调试后台的最小结构化响应。"""
+    """第 03 课仍然只返回自然语言回答和公开摘要。"""
 
     session_id: str
     answer: str
+    reasoning_summary: list[str]
     session_state: dict[str, Any]

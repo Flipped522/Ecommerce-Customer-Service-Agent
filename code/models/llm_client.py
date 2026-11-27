@@ -10,14 +10,14 @@ from config.settings import api_key_is_missing, load_course_env
 
 
 def call_chat_model(
-    user_message: str,
+    messages: list[dict[str, str]],
     *,
     http_client: httpx.Client | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
 ) -> str:
-    """调用已经跑通的大模型聊天接口。"""
+    """发送上游组装好的消息并提取模型回复。"""
 
     load_course_env()
     resolved_api_key = api_key if api_key is not None else os.getenv("AGENT_OPENAI_API_KEY")
@@ -32,20 +32,7 @@ def call_chat_model(
     # 课程重点：模型客户端只负责发 OpenAI-compatible 请求，不保存会话、不判断业务权限。
     request_kwargs = {
         "headers": {"Authorization": f"Bearer {resolved_api_key}", "Content-Type": "application/json"},
-        "json": {
-            "model": resolved_model,
-            "messages": [
-                {
-                    "role": "system",
-                    # 当前版本只验证聊天入口，Prompt 必须明确不能承诺业务处理结果。
-                    "content": (
-                        "你是小哲电商公司的客服 Agent。当前版本只负责普通聊天，"
-                        "不能承诺优惠、退款、物流或售后处理结果。"
-                    ),
-                },
-                {"role": "user", "content": user_message},
-            ],
-        },
+        "json": {"model": resolved_model, "messages": messages},
     }
     if http_client is not None:
         response = http_client.post(f"{resolved_base_url}/chat/completions", **request_kwargs)

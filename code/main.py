@@ -1,20 +1,20 @@
-"""组装并启动第 2 课聊天服务。"""
+"""组装并启动第 3 课聊天服务。"""
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson02Agent
+from agents.customer_service_agent import Lesson03Agent
 from api.routes import create_router
 
 
-agent = Lesson02Agent()
+agent = Lesson03Agent()
 
 
 def create_app() -> FastAPI:
-    """组装第 02 课 FastAPI 应用，保持入口层只做服务装配。"""
+    """组装第 03 课 FastAPI 应用，保持入口层只做服务装配。"""
 
-    app = FastAPI(title="Lesson 02 Xiaozhe Agent Chat Service")
+    app = FastAPI(title="Lesson 03 Xiaozhe Agent LLM Customer Boundary")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

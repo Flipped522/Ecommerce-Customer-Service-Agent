@@ -12,7 +12,7 @@ from config.settings import load_agent_capabilities
 
 
 def create_router(agent_provider: Any) -> APIRouter:
-    """创建第 02 课的 API 路由，并把请求转交给当前 Agent 实例。"""
+    """创建第 03 课的 API 路由，并把请求转交给当前 Agent 实例。"""
 
     # 课程重点：API 层保持薄，只依赖一个可替换的 Agent provider。
     # 这样测试可以替换当前 Agent，后续课次也能在不改路由契约的情况下扩展内部能力。
@@ -22,7 +22,7 @@ def create_router(agent_provider: Any) -> APIRouter:
     def health() -> dict[str, str]:
         """返回当前 lesson 后端是否已启动。"""
 
-        return {"status": "ok", "lesson": "02"}
+        return {"status": "ok", "lesson": "03"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
@@ -33,9 +33,9 @@ def create_router(agent_provider: Any) -> APIRouter:
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """接收最小聊天请求，并返回当前 Agent 的结构化响应。"""
+        """接收聊天请求并返回客服回复及公开摘要。"""
 
-        # 路由层只负责请求和响应进出，真正的 Agent 逻辑放在 Lesson02Agent 里。
+        # 路由层只负责请求和响应进出，真正的 Agent 逻辑放在 Lesson03Agent 里。
         try:
             return agent_provider().chat(request)
         except httpx.HTTPError as exc:
