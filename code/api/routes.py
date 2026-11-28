@@ -11,16 +11,16 @@ from config.settings import load_agent_capabilities
 
 
 def create_router(agent_provider: Any) -> APIRouter:
-    """创建第 04 课路由，让结构化意图能力留在 Agent 编排层。"""
+    """创建第 05 课路由，避免把 Prompt 复杂度泄漏到 API 层。"""
 
-    # 课程重点：即使新增了意图识别，API 层仍然只做请求响应进出。
+    # 课程重点：Prompt 变复杂以后，更要避免把业务编排塞进 API 函数。
     router = APIRouter()
 
     @router.get("/health")
     def health() -> dict[str, str]:
         """返回当前 lesson 后端是否已启动。"""
 
-        return {"status": "ok", "lesson": "04"}
+        return {"status": "ok", "lesson": "05"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
@@ -30,9 +30,9 @@ def create_router(agent_provider: Any) -> APIRouter:
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """接收聊天请求，并返回 answer 与第一版 intent 结构化结果。"""
+        """接收聊天请求，并返回受 Prompt 边界约束的回答。"""
 
-        # 路由层保持薄，只把已校验的 ChatRequest 交给当前 Agent。
+        # API 层只认 ChatResponse 契约；全量 Prompt 注入发生在 Agent/Prompt 模块。
         return agent_provider().chat(request)
 
     return router

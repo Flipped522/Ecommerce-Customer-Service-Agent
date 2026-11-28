@@ -11,20 +11,28 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson04Agent, build_answer, classify_intent, first_matched_keywords, plan_intent_by_rules
+from agents.customer_service_agent import Lesson05Agent, classify_intent, first_matched_keywords
 from api.routes import create_router
-from api.schemas import ChatRequest, ChatResponse, Intent, IntentResult, IntentSource, ReasoningView
+from api.schemas import ChatRequest, ChatResponse, ContextConflict, Intent, IntentResult, PolicyDocument, ReasoningView
 from config.settings import load_agent_capabilities, load_course_env
-from models.classifier_client import build_classifier_messages, classify_intent_with_model, parse_classifier_json
+from models.llm_client import call_chat_model
+from prompts.loader import (
+    CONFLICT_RULES,
+    FULL_POLICY_DOCUMENTS,
+    build_all_policy_context,
+    build_full_context_messages,
+    detect_context_conflicts,
+    estimate_tokens,
+)
 
 
-agent = Lesson04Agent()
+agent = Lesson05Agent()
 
 
 def create_app() -> FastAPI:
-    """组装第 04 课 FastAPI 应用，并挂载结构化意图路由。"""
+    """组装第 05 课 FastAPI 应用，并挂载 Prompt 边界路由。"""
 
-    app = FastAPI(title="Lesson 04 Xiaozhe Agent Structured Intent")
+    app = FastAPI(title="Lesson 05 Xiaozhe Agent Prompt Boundary And Full Context")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -32,7 +40,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    # 课程重点：从这一课开始，入口只装配 API，意图识别留在 Agent 和模型客户端模块。
+    # 课程重点：main.py 只装配服务，Prompt 文档与拼装逻辑已经迁入 prompts/。
     app.include_router(create_router(lambda: agent))
     return app
 
