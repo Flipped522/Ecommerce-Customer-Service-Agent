@@ -8,28 +8,27 @@ import httpx
 
 from api.schemas import ChatRequest, ChatResponse, Intent, IntentResult
 from models.llm_client import call_chat_model
-from prompts.loader import FULL_POLICY_DOCUMENTS, build_full_context_messages, detect_context_conflicts, estimate_tokens
+from prompts.loader import load_prompt_registry, render_prompt_template, select_prompt_fragments
 
 
 def first_matched_keywords(message: str, keywords: list[str]) -> list[str]:
-    """返回命中的关键词，用于沿用第 04 课的粗意图规则。"""
+    """返回命中的关键词，用于当前课的轻量粗意图识别。"""
 
     return [keyword for keyword in keywords if keyword in message]
 
 
 def classify_intent(user_message: str) -> IntentResult:
-    """沿用第一版粗分拣，让 Prompt 改造接在已经讲过的 intent 后面。"""
+    """沿用粗意图规则，为 Prompt Registry 片段选择提供输入信号。"""
 
     message = user_message.strip().lower()
     intent_rules: list[tuple[Intent, list[str], str]] = [
-        ("complaint", ["投诉", "举报", "赔偿", "曝光", "315", "别踢皮球"], "用户表达了投诉、赔偿或强烈不满，先标记为投诉类消息。"),
-        ("refund_request", ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题"], "用户在询问退款、退货或质量问题，先标记为售后退款类消息。"),
-        ("order_query", ["订单", "物流", "快递", "发货", "到哪", "运单"], "用户在询问订单或物流状态，先标记为订单查询类消息。"),
-        ("promotion_consult", ["优惠", "活动", "会员价", "券", "满减", "折扣"], "用户在询问优惠或活动，先标记为活动咨询类消息。"),
-        ("product_consult", ["耳机", "充电器", "音箱", "推荐", "哪个好"], "用户在询问商品或推荐，先标记为商品咨询类消息。"),
-        ("general_chat", ["你好", "您好", "在吗", "谢谢"], "用户只是普通问候，先标记为普通聊天。"),
+        ("complaint", ["投诉", "举报", "赔偿", "曝光", "315", "别踢皮球"], "用户表达了投诉或强烈不满。"),
+        ("refund_request", ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题"], "用户在询问退款、退货或质量问题。"),
+        ("order_query", ["订单", "物流", "快递", "发货", "到哪", "运单"], "用户在询问订单或物流状态。"),
+        ("promotion_consult", ["优惠", "活动", "会员价", "券", "满减", "折扣"], "用户在询问优惠或活动。"),
+        ("product_consult", ["耳机", "充电器", "音箱", "推荐", "哪个好"], "用户在询问商品或推荐。"),
+        ("general_chat", ["你好", "您好", "在吗", "谢谢"], "用户只是普通问候。"),
     ]
-
     for intent, keywords, explanation in intent_rules:
         matched = first_matched_keywords(message, keywords)
         if matched:
@@ -37,8 +36,8 @@ def classify_intent(user_message: str) -> IntentResult:
     return IntentResult(intent="unknown", matched_keywords=[], explanation="没有命中当前版本的粗意图规则。")
 
 
-class Lesson05Agent:
-    """Prompt 边界与全量规则注入版 Agent。"""
+class Lesson06Agent:
+    """Prompt Registry 版 Agent。"""
 
     def __init__(
         self,
@@ -48,7 +47,7 @@ class Lesson05Agent:
         chat_base_url: str | None = None,
         chat_model_name: str | None = None,
     ) -> None:
-        """初始化 Prompt 边界版 Agent，并允许测试注入模型调用依赖。"""
+        """初始化 Prompt Registry Agent，并允许测试注入模型调用依赖。"""
 
         self._message_count_by_session: dict[str, int] = {}
         self._chat_http_client = chat_http_client
@@ -58,20 +57,21 @@ class Lesson05Agent:
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """处理聊天请求，把粗意图、全量规则上下文和模型回答串成一轮响应。"""
+        """处理一轮聊天请求，按粗意图选择 Prompt 片段后调用模型。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
         )
         message_count = self._message_count_by_session[request.session_id]
         intent_result = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent_result.intent, matched_keywords=intent_result.matched_keywords)
-        conflicts = detect_context_conflicts(request.user_message)
-        log_course_event("PROMPT_CONFLICTS_DETECTED", "Prompt上下文冲突检查完成", teaching=True, conflict_count=len(conflicts), conflicts=conflicts)
-        # 课程重点：本课故意走“全量规则进 Prompt”，让后面转向 Prompt Registry/RAG 有真实动机。
-        messages = build_full_context_messages(request, intent_result, FULL_POLICY_DOCUMENTS, conflicts)
-        prompt_text = "\n".join(message["content"] for message in messages)
-        log_course_event("FULL_PROMPT_RENDERED", "全量规则Prompt已装配", teaching=True, document_count=len(FULL_POLICY_DOCUMENTS), estimated_tokens=estimate_tokens(prompt_text), message_count=len(messages))
+        log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent_result.intent)
+        registry = load_prompt_registry()
+        log_course_event("PROMPT_REGISTRY_LOADED", "Prompt注册表已加载", fragment_count=len(registry))
+        # 课程重点：Agent 编排层只决定“本轮需要哪些片段”，不把所有规则常驻 Prompt。
+        fragments = select_prompt_fragments(intent_result.intent, registry)
+        log_course_event("PROMPT_FRAGMENTS_SELECTED", "Prompt片段选择完成", teaching=True, selected_fragment_ids=[fragment.fragment_id for fragment in fragments], selected_count=len(fragments))
+        messages = render_prompt_template(request, intent_result, fragments)
+        log_course_event("PROMPT_RENDERED", "分层Prompt已装配", teaching=True, message_count=len(messages))
         answer = call_chat_model(
             messages,
             http_client=self._chat_http_client,
@@ -80,13 +80,12 @@ class Lesson05Agent:
             model=self._chat_model_name,
         )
         reasoning_summary = [
-            "后端沿用第 04 课粗意图识别，先知道用户问题属于哪一类。",
-            "这一版先用 system prompt 写清客服身份、事实优先级和回答边界。",
-            f"老板追问规则依据后，代码把 {len(FULL_POLICY_DOCUMENTS)} 份规则文档全量塞进 Prompt。",
-            f"本轮检测到 {len(conflicts)} 条上下文冲突线索，说明长 Prompt 开始变乱。",
+            "后端先识别粗意图，再从 Prompt Registry 选择当前问题需要的片段。",
+            f"本轮加载 {len(fragments)} 个 Prompt 片段，并按 priority 从高到低渲染。",
+            "这一版仍然是 Prompt 方案，只是把整面墙拆成可管理的片段。",
         ]
         session_state = {
-            "agent_version": "lesson-05-prompt-boundary-full-context",
+            "agent_version": "lesson-06-prompt-registry",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -95,23 +94,16 @@ class Lesson05Agent:
                 "risk_level": request.runtime_risk_level,
                 "page_context": request.runtime_context or {},
             },
-            "prompt_boundary": {
-                "mode": "system_prompt_fact_priority_and_refusal_rules",
-                "fact_priority": ["runtime_facts", "current_policy_documents", "legacy_documents", "user_claims", "model_general_knowledge"],
-                "boundary_rule_count": 4,
+            "prompt_registry": {
+                "template": "customer_service_v1",
+                # 调试后台看这些 ID，就能判断答错时是片段没选中、片段被关闭，还是模型没用好。
+                "selected_fragment_ids": [fragment.fragment_id for fragment in fragments],
+                "selected_fragment_count": len(fragments),
+                "priorities": [fragment.priority for fragment in fragments],
+                "disabled_fragment_ids": [fragment.fragment_id for fragment in registry if not fragment.enabled],
             },
-            "prompt_context": {
-                "mode": "full_document_injection",
-                "document_count": len(FULL_POLICY_DOCUMENTS),
-                "document_ids": [document.doc_id for document in FULL_POLICY_DOCUMENTS],
-                "estimated_prompt_tokens": estimate_tokens(prompt_text),
-                # conflict_count 是观察信号，不是规则裁决器；本课还不会自动决定新旧规则谁赢。
-                "conflict_count": len(conflicts),
-                "conflicts": [conflict.model_dump() for conflict in conflicts],
-            },
-            "next_gap": "system prompt 能先堵住乱承诺，全量 Prompt 能让规则进模型，但旧活动和新活动会互相干扰。",
+            "next_gap": "Prompt 片段更好维护，但每轮仍要把规则文本送进模型，成本问题还没有被观察。",
         }
-
         return ChatResponse(
             session_id=request.session_id,
             answer=answer,

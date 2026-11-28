@@ -20,8 +20,6 @@ Intent = Literal[
 
 
 class ChatRequest(BaseModel):
-    """小哲电商调用 `/chat` 时传入的请求格式。"""
-
     session_id: str = Field(..., description="当前对话会话 ID")
     runtime_user_id: str = Field(..., description="调试后台当前选择的可信用户 ID")
     runtime_nickname: str | None = Field(default=None, description="调试后台当前选择的用户昵称")
@@ -34,37 +32,26 @@ class ChatRequest(BaseModel):
 
 
 class IntentResult(BaseModel):
-    """沿用第 04 课的粗意图结果。"""
-
     intent: Intent
     matched_keywords: list[str] = Field(default_factory=list)
     explanation: str
 
 
-class PolicyDocument(BaseModel):
-    """本课故意全量注入 Prompt 的规则文档。"""
+class PromptFragment(BaseModel):
+    """Prompt Registry 里的一个片段。"""
 
-    doc_id: str
+    fragment_id: str
     title: str
-    # status 是本课观察新旧规则冲突的关键字段，不是完整知识治理流程。
-    status: Literal["current", "legacy", "draft"]
-    keywords: list[str]
-    body: str
-
-
-class ContextConflict(BaseModel):
-    """全量注入后暴露出的规则冲突线索。"""
-
-    # 冲突线索只用于调试观察，不能被当成自动审批或政策裁决结果。
-    topic: str
-    newer_doc_id: str
-    older_doc_id: str
-    reason: str
+    # priority 让规则顺序显式化，避免谁写在前面全靠拼字符串时的手感。
+    priority: int
+    # enabled=False 的片段可以留档但不进入 Prompt，这是旧活动复盘治理的第一步。
+    enabled: bool = True
+    applies_to: list[str]
+    tags: list[str] = Field(default_factory=list)
+    content: str
 
 
 class ChatResponse(BaseModel):
-    """合并后的第 05 课仍只返回当前阶段能解释清楚的字段。"""
-
     session_id: str
     answer: str
     intent: Intent
