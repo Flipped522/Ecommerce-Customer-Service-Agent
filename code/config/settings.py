@@ -24,6 +24,10 @@ PLACEHOLDER_API_KEYS = {
 }
 
 
+DEFAULT_INPUT_CNY_PER_1K = 0.001
+DEFAULT_OUTPUT_CNY_PER_1K = 0.002
+
+
 def load_agent_capabilities() -> dict[str, Any]:
     """读取给调试后台使用的配置，不参与 `/chat` 主流程。"""
 

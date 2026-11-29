@@ -11,16 +11,16 @@ from config.settings import load_agent_capabilities
 
 
 def create_router(agent_provider: Any) -> APIRouter:
-    """创建第 06 课路由，对外保持 `/chat`，对内使用 Prompt Registry。"""
+    """创建第 07 课路由，对外暴露新增的 `cost_summary` 响应契约。"""
 
-    # 课程重点：Prompt Registry 是内部实现，外部调用方仍然只看稳定的 `/chat`。
+    # 课程重点：新增 cost_summary 后，API 层仍只负责暴露契约，不计算 token。
     router = APIRouter()
 
     @router.get("/health")
     def health() -> dict[str, str]:
         """返回当前 lesson 后端是否已启动。"""
 
-        return {"status": "ok", "lesson": "06"}
+        return {"status": "ok", "lesson": "07"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
@@ -30,9 +30,9 @@ def create_router(agent_provider: Any) -> APIRouter:
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """接收聊天请求，并返回本轮 Prompt Registry 选择结果。"""
+        """接收聊天请求，并返回回答、Prompt 状态和成本摘要。"""
 
-        # 路由层不选择 Prompt 片段，避免入口函数变成新的一面 Prompt 墙。
+        # token 观察在 cost/observer.py，路由层不混入成本计算细节。
         return agent_provider().chat(request)
 
     return router

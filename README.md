@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 6 版，使用 Prompt Registry 按意图选择规则片段，再通过 Prompt Template 组装模型消息。调试后台或其他 HTTP 客户端可以向 `POST /chat` 发送问题，后端返回客服回复、结构化意图、公开执行摘要和会话状态。
+当前为第 7 版，在 Prompt Registry 基础上记录每轮模型的 Token 用量和估算费用。调试后台或 HTTP 客户端通过 `POST /chat` 获取回复、意图、会话状态和成本摘要。
 
 ## 版本演进
 
@@ -35,6 +35,11 @@
 - **相比第 5 版**　将规则正文和适用意图、启用状态、优先级放入 `code/prompt_registry.json`。每轮先判断粗意图，再筛选已启用且适用的片段，按优先级降序拼入系统消息。用户原话和运行时用户事实放入用户消息。
 - **如何观察**　`session_state.prompt_registry` 记录模板名称、选中片段、各自优先级和停用片段。
 
+### 第 7 版 · Token 与成本观察
+
+- **相比第 6 版**　模型客户端同时返回回答和用量。优先采用平台返回的 `usage`，缺少可用数据时按文本做本地估算。输入和输出分别计价，金额以人民币展示，实际费用以平台账单为准。
+- **如何观察**　`cost_summary` 显示输入、输出、总 Token、输入字符数和估算费用。`token_source` 为 `model_usage` 或 `local_estimate`。`session_state.cost_log` 返回当前会话的记录条数和最新一条，重启后重新计数。
+
 ## 本地运行
 
 在项目根目录打开 PowerShell。课程参考环境为 Python 3.13。
@@ -50,7 +55,7 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"06"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"07"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -62,7 +67,7 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-06",
+  "session_id": "demo-07",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
   "user_message": "我是金卡，买降噪耳机活动能不能叠加会员券？"
@@ -72,11 +77,11 @@ python code/main.py
 模型配置可用时，该请求应返回 HTTP `200`，意图为 `promotion_consult`。
 
 - `answer` 是客服回复。观察回复是否以当前活动规则和结算页为准，避免承诺优惠可叠加。
-- `session_state.prompt_registry.selected_fragment_ids` 包含 `promotion-current-audio-rule`，其优先级 `80` 排在通用规则的 `90` 和 `40` 之间。
-- `session_state.prompt_registry.disabled_fragment_ids` 包含停用的旧活动片段 `legacy-promo-2024-note`。
-- 使用同一 `session_id` 再发一条消息，`session_state.message_count` 应增加 1。
+- `session_state.prompt_registry.selected_fragment_ids` 应包含 `promotion-current-audio-rule`。
+- 查看 `cost_summary.prompt_tokens`、`answer_tokens` 和 `total_tokens`，再通过 `token_source` 确认用量来源。`context_chars` 记录本轮组装后输入消息的字符数。
+- 用同一个 `session_id` 再发一条消息，`session_state.cost_log.event_count` 应增加 1，`latest` 更新为最近一轮的意图、所选片段和成本摘要。
 
-也可以在调试后台打开「Prompt Registry」观察上述字段。实际订单查询和售后办理需要业务系统支持。
+在调试后台也可以直接查看成本摘要。可用 `AGENT_COURSE_INPUT_CNY_PER_1K` 和 `AGENT_COURSE_OUTPUT_CNY_PER_1K` 分别设置每千输入和输出 Token 的估算单价，单位为人民币。
 
 ## 代码结构
 
@@ -84,9 +89,10 @@ python code/main.py
 | --- | --- |
 | `code/main.py` | 组装 FastAPI 应用，启动聊天服务。 |
 | `code/api/routes.py` | 注册 `/chat`、`/health` 和 `/capabilities`。 |
-| `code/api/schemas.py` | 定义聊天接口与 Prompt 片段的数据结构。 |
-| `code/agents/customer_service_agent.py` | 编排粗意图识别、片段选择、Prompt 渲染和模型请求。 |
+| `code/api/schemas.py` | 定义聊天接口、Prompt 片段、模型用量和成本摘要的数据结构。 |
+| `code/agents/customer_service_agent.py` | 编排意图识别、Prompt 组装、模型调用和会话成本记录。 |
 | `code/prompt_registry.json` | 保存客服规则片段及其启用状态、适用意图和优先级。 |
 | `code/prompts/loader.py` | 加载和筛选规则片段，再渲染模型消息。 |
-| `code/models/llm_client.py` | 发送模型消息并提取回复。 |
-| `code/config/settings.py` | 定位注册表，读取模型环境配置与能力声明。 |
+| `code/models/llm_client.py` | 发送模型消息并提取回复与平台用量。 |
+| code/config/settings.py | 读取模型配置与能力声明，并提供默认估算单价。 |
+| code/cost/observer.py | 统一平台用量字段，提供本地估算并生成成本摘要。 |

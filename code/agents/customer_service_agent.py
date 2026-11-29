@@ -7,6 +7,7 @@ from course_runtime.course_logging import log_course_event, observe_chat
 import httpx
 
 from api.schemas import ChatRequest, ChatResponse, Intent, IntentResult
+from cost.observer import build_cost_summary
 from models.llm_client import call_chat_model
 from prompts.loader import load_prompt_registry, render_prompt_template, select_prompt_fragments
 
@@ -18,7 +19,7 @@ def first_matched_keywords(message: str, keywords: list[str]) -> list[str]:
 
 
 def classify_intent(user_message: str) -> IntentResult:
-    """沿用粗意图规则，为 Prompt Registry 片段选择提供输入信号。"""
+    """沿用粗意图规则，为 Prompt 片段选择和成本日志提供分类信号。"""
 
     message = user_message.strip().lower()
     intent_rules: list[tuple[Intent, list[str], str]] = [
@@ -36,8 +37,8 @@ def classify_intent(user_message: str) -> IntentResult:
     return IntentResult(intent="unknown", matched_keywords=[], explanation="没有命中当前版本的粗意图规则。")
 
 
-class Lesson06Agent:
-    """Prompt Registry 版 Agent。"""
+class Lesson07Agent:
+    """带 token 成本观察的 Prompt Registry Agent。"""
 
     def __init__(
         self,
@@ -47,9 +48,10 @@ class Lesson06Agent:
         chat_base_url: str | None = None,
         chat_model_name: str | None = None,
     ) -> None:
-        """初始化 Prompt Registry Agent，并允许测试注入模型调用依赖。"""
+        """初始化成本观察版 Agent，并准备会话级 token 观察日志。"""
 
         self._message_count_by_session: dict[str, int] = {}
+        self._cost_events_by_session: dict[str, list[dict]] = {}
         self._chat_http_client = chat_http_client
         self._chat_api_key = chat_api_key
         self._chat_base_url = chat_base_url
@@ -57,7 +59,7 @@ class Lesson06Agent:
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """处理一轮聊天请求，按粗意图选择 Prompt 片段后调用模型。"""
+        """处理一轮聊天请求，并在模型回答后生成 `cost_summary`。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
@@ -66,26 +68,35 @@ class Lesson06Agent:
         intent_result = classify_intent(request.user_message)
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent_result.intent)
         registry = load_prompt_registry()
-        log_course_event("PROMPT_REGISTRY_LOADED", "Prompt注册表已加载", fragment_count=len(registry))
-        # 课程重点：Agent 编排层只决定“本轮需要哪些片段”，不把所有规则常驻 Prompt。
         fragments = select_prompt_fragments(intent_result.intent, registry)
-        log_course_event("PROMPT_FRAGMENTS_SELECTED", "Prompt片段选择完成", teaching=True, selected_fragment_ids=[fragment.fragment_id for fragment in fragments], selected_count=len(fragments))
+        log_course_event("PROMPT_FRAGMENTS_SELECTED", "Prompt片段选择完成", selected_count=len(fragments), selected_fragment_ids=[fragment.fragment_id for fragment in fragments])
         messages = render_prompt_template(request, intent_result, fragments)
-        log_course_event("PROMPT_RENDERED", "分层Prompt已装配", teaching=True, message_count=len(messages))
-        answer = call_chat_model(
+        log_course_event("PROMPT_RENDERED", "模型消息已装配", message_count=len(messages))
+        # 模型调用先返回 answer 和可选 usage；后面的 cost_summary 只观察成本，不影响答案生成。
+        model_result = call_chat_model(
             messages,
             http_client=self._chat_http_client,
             api_key=self._chat_api_key,
             base_url=self._chat_base_url,
             model=self._chat_model_name,
         )
+        # 课程重点：成本观察从模型返回和 Prompt 内容里计算，不混进客服回答逻辑。
+        cost_summary = build_cost_summary(messages, model_result.answer, model_result.usage)
+        log_course_event("COST_OBSERVED", "Token成本观察完成", teaching=True, prompt_tokens=cost_summary.prompt_tokens, answer_tokens=cost_summary.answer_tokens, total_tokens=cost_summary.total_tokens, token_source=cost_summary.token_source)
+        event = {
+            "message_count": message_count,
+            "intent": intent_result.intent,
+            "selected_fragment_ids": [fragment.fragment_id for fragment in fragments],
+            "cost_summary": cost_summary.model_dump(),
+        }
+        self._cost_events_by_session.setdefault(request.session_id, []).append(event)
         reasoning_summary = [
-            "后端先识别粗意图，再从 Prompt Registry 选择当前问题需要的片段。",
-            f"本轮加载 {len(fragments)} 个 Prompt 片段，并按 priority 从高到低渲染。",
-            "这一版仍然是 Prompt 方案，只是把整面墙拆成可管理的片段。",
+            "后端先渲染当前 Prompt Registry，再观察 Prompt 和回答 token。",
+            f"本轮 token 来源为 {cost_summary.token_source}，总 token 为 {cost_summary.total_tokens}，并写入会话日志。",
+            "token 观察说明 Prompt 仍在每轮重复发送规则文本，下一步需要减少无关上下文。",
         ]
         session_state = {
-            "agent_version": "lesson-06-prompt-registry",
+            "agent_version": "lesson-07-token-cost-observation",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -96,19 +107,21 @@ class Lesson06Agent:
             },
             "prompt_registry": {
                 "template": "customer_service_v1",
-                # 调试后台看这些 ID，就能判断答错时是片段没选中、片段被关闭，还是模型没用好。
                 "selected_fragment_ids": [fragment.fragment_id for fragment in fragments],
                 "selected_fragment_count": len(fragments),
-                "priorities": [fragment.priority for fragment in fragments],
-                "disabled_fragment_ids": [fragment.fragment_id for fragment in registry if not fragment.enabled],
             },
-            "next_gap": "Prompt 片段更好维护，但每轮仍要把规则文本送进模型，成本问题还没有被观察。",
+            "cost_log": {
+                "event_count": len(self._cost_events_by_session[request.session_id]),
+                "latest": event,
+            },
+            "next_gap": "Prompt 已经救过火，但不能继续把所有资料都塞进去；下一幕要让 Agent 只找相关资料。",
         }
         return ChatResponse(
             session_id=request.session_id,
-            answer=answer,
+            answer=model_result.answer,
             intent=intent_result.intent,
             intent_result=intent_result,
+            cost_summary=cost_summary,
             reasoning_summary=reasoning_summary,
             session_state=session_state,
         )

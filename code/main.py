@@ -11,21 +11,28 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson06Agent, classify_intent, first_matched_keywords
+from agents.customer_service_agent import Lesson07Agent, classify_intent, first_matched_keywords
 from api.routes import create_router
-from api.schemas import ChatRequest, ChatResponse, Intent, IntentResult, PromptFragment, ReasoningView
+from api.schemas import ChatModelResult, ChatRequest, ChatResponse, CostSummary, Intent, IntentResult, PromptFragment, ReasoningView, TokenUsage
 from config.settings import load_agent_capabilities, load_course_env
+from cost.observer import (
+    build_cost_summary,
+    estimate_messages_tokens,
+    estimate_tokens,
+    parse_model_usage,
+    read_price_per_1k,
+)
 from models.llm_client import call_chat_model
 from prompts.loader import load_prompt_registry, render_prompt_template, select_prompt_fragments
 
 
-agent = Lesson06Agent()
+agent = Lesson07Agent()
 
 
 def create_app() -> FastAPI:
-    """组装第 06 课 FastAPI 应用，并挂载 Prompt Registry 路由。"""
+    """组装第 07 课 FastAPI 应用，并挂载成本观察路由。"""
 
-    app = FastAPI(title="Lesson 06 Xiaozhe Agent Prompt Registry")
+    app = FastAPI(title="Lesson 07 Xiaozhe Agent Token Cost Observation")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -33,7 +40,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    # 课程重点：Prompt 选择和渲染已进入 prompts/，main.py 只留下服务装配。
+    # 课程重点：成本观察已经从 Agent 编排中拆出，入口只负责装配当前版本服务。
     app.include_router(create_router(lambda: agent))
     return app
 

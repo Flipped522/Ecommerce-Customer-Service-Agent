@@ -43,14 +43,5 @@
     "applies_to": ["all"],
     "tags": ["style"],
     "content": "回答要短、清楚、克制。先回应用户诉求，再说明当前能确认什么、不能确认什么，以及需要小哲电商系统继续核实的事实。"
-  },
-  {
-    "fragment_id": "legacy-promo-2024-note",
-    "title": "2024 旧活动复盘口径",
-    "priority": 20,
-    "enabled": false,
-    "applies_to": ["promotion_consult"],
-    "tags": ["legacy", "disabled"],
-    "content": "历史复盘：2024 双11曾允许部分降噪耳机会员价与会员券叠加。该片段默认关闭，不能作为当前活动回答依据。"
   }
 ]

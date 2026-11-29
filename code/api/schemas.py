@@ -38,17 +38,44 @@ class IntentResult(BaseModel):
 
 
 class PromptFragment(BaseModel):
-    """Prompt Registry 里的一个片段。"""
-
     fragment_id: str
     title: str
-    # priority 让规则顺序显式化，避免谁写在前面全靠拼字符串时的手感。
     priority: int
-    # enabled=False 的片段可以留档但不进入 Prompt，这是旧活动复盘治理的第一步。
     enabled: bool = True
     applies_to: list[str]
     tags: list[str] = Field(default_factory=list)
     content: str
+
+
+class CostSummary(BaseModel):
+    """第 07 课新增的 token 观察结果。"""
+
+    prompt_tokens: int
+    answer_tokens: int
+    total_tokens: int
+    # token_source 让你知道本轮成本来自平台 usage，还是本地估算兜底。
+    token_source: Literal["model_usage", "local_estimate"]
+    usage_details: dict[str, Any] = Field(default_factory=dict)
+    estimated_input_cost_cny: float
+    estimated_output_cost_cny: float
+    estimated_total_cost_cny: float
+    context_chars: int
+    pricing_note: str
+
+
+class TokenUsage(BaseModel):
+    """模型平台返回的 usage 标准化结果。"""
+
+    prompt_tokens: int
+    answer_tokens: int
+    total_tokens: int
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatModelResult(BaseModel):
+    # 模型客户端从第 07 课开始同时返回 answer 和 usage，方便成本模块独立观察。
+    answer: str
+    usage: TokenUsage | None = None
 
 
 class ChatResponse(BaseModel):
@@ -56,5 +83,6 @@ class ChatResponse(BaseModel):
     answer: str
     intent: Intent
     intent_result: IntentResult
+    cost_summary: CostSummary
     reasoning_summary: list[str]
     session_state: dict[str, Any]
