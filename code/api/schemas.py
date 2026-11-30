@@ -1,7 +1,6 @@
-"""第 08 课的请求、响应和 RAG 数据结构。
+"""第 09 课数据结构。
 
-这些 Pydantic 模型是模块之间的契约：API、Agent、RAG 和成本观察都通过
-明确结构传递数据，而不是把临时 dict 一路传到底。
+这一课新增 `KnowledgeChunk`，让知识从“整段 Markdown”变成可索引、可调试的片段。
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ class ChatRequest(BaseModel):
 
 
 class IntentResult(BaseModel):
-    """粗意图识别结果，先给 RAG 一个很轻的检索方向。"""
+    """粗意图识别结果，用来辅助检索和调试展示。"""
 
     intent: Intent
     matched_keywords: list[str] = Field(default_factory=list)
@@ -46,7 +45,7 @@ class IntentResult(BaseModel):
 
 
 class SourceDocument(BaseModel):
-    """知识库里的 Markdown 原文。"""
+    """知识库中的一篇 Markdown 原文。"""
 
     source_path: str
     title: str
@@ -55,39 +54,38 @@ class SourceDocument(BaseModel):
 
 
 class KnowledgeSection(BaseModel):
-    """从 Markdown 文档中粗读出来的业务章节。"""
+    """按 Markdown 二级标题切出的业务章节。"""
 
     source_path: str
     document_title: str
     section_index: int
     section: str
-    snippet_id: str | None = None
-    keywords: list[str] = Field(default_factory=list)
-    effective_status: str = "active"
     text: str
+    metadata: dict[str, Any]
 
 
-class KnowledgeSnippet(BaseModel):
-    """第 08 课最小知识片段；chunk 和引用来源会在 RAG 链路里继续补齐。"""
+class KnowledgeChunk(BaseModel):
+    """最终进入检索候选集的知识片段。"""
 
-    snippet_id: str
-    title: str
-    topic: str
-    keywords: list[str]
-    effective_status: str = "active"
+    chunk_id: str
+    source_path: str
+    document_title: str
+    section: str
+    chunk_index: int
     text: str
+    metadata: dict[str, Any]
 
 
 class KnowledgeHit(BaseModel):
-    """一次检索命中的知识片段及其调试信息。"""
+    """一次 chunk 检索命中的结果。"""
 
-    snippet: KnowledgeSnippet
+    chunk: KnowledgeChunk
     score: float = Field(ge=0, le=1)
-    matched_keywords: list[str]
+    matched_terms: list[str]
 
 
 class CostSummary(BaseModel):
-    """把 Prompt 和回答长度转成可观察的成本摘要。"""
+    """一次回答的成本趋势摘要。"""
 
     prompt_tokens: int
     answer_tokens: int

@@ -1,7 +1,4 @@
-"""第 08 课成本观察工具。
-
-这里的 token 估算不是账单系统，而是让你观察 RAG 是否真的减少了 Prompt 上下文。
-"""
+"""第 09 课成本观察工具。"""
 
 from __future__ import annotations
 
@@ -12,7 +9,7 @@ from config.settings import DEFAULT_INPUT_CNY_PER_1K, DEFAULT_OUTPUT_CNY_PER_1K
 
 
 def estimate_tokens(text: str) -> int:
-    """用简单字符规则估算 token 数，帮助课程观察上下文变化趋势。"""
+    """用简单字符规则估算 token 数。"""
 
     ascii_chars = sum(1 for char in text if ord(char) < 128)
     non_ascii_chars = len(text) - ascii_chars
@@ -20,14 +17,14 @@ def estimate_tokens(text: str) -> int:
 
 
 def estimate_messages_tokens(messages: list[dict[str, str]]) -> tuple[int, int]:
-    """估算一组 chat messages 的 token 数和原始字符数。"""
+    """估算 chat messages 的 token 数和原始字符数。"""
 
     text = "\n".join(f"{message['role']}:{message['content']}" for message in messages)
     return estimate_tokens(text), len(text)
 
 
 def read_price_per_1k(name: str, default: float) -> float:
-    """从环境变量读取每千 token 单价，读取失败时使用课程默认值。"""
+    """读取每千 token 单价，非法值回退到默认值。"""
 
     raw_value = os.getenv(name)
     if raw_value is None:
@@ -39,7 +36,7 @@ def read_price_per_1k(name: str, default: float) -> float:
 
 
 def build_cost_summary(messages: list[dict[str, str]], answer: str) -> CostSummary:
-    """根据 Prompt 和回答估算本轮输入、输出和总成本。"""
+    """构造本轮回答的成本趋势摘要。"""
 
     prompt_tokens, context_chars = estimate_messages_tokens(messages)
     answer_tokens = estimate_tokens(answer)

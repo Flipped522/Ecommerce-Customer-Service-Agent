@@ -1,4 +1,4 @@
-"""第 08 课运行配置。
+"""第 09 课运行配置。
 
 配置集中放在这里，可以让 Agent、RAG 和模型客户端共享同一份路径与环境变量规则。
 """
@@ -18,6 +18,8 @@ DEFAULT_COURSE_ENV_PATH = BASE_DIR.parent / "course.env"
 PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
 DEFAULT_INPUT_CNY_PER_1K = 0.001
 DEFAULT_OUTPUT_CNY_PER_1K = 0.002
+CHUNK_SIZE = 160
+CHUNK_OVERLAP = 32
 RAG_TOP_K = 2
 
 

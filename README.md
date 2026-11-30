@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 8 版。Agent 从本地 Markdown 检索相关知识，再将命中片段拼入 Prompt。聊天接口返回回复、意图、检索摘要和估算成本。
+当前为第 9 版。Agent 启动时按 Markdown 章节构建带来源和元数据的知识切片。收到问题后按关键词选取相关切片，再将命中切片与用户原话一起交给模型。
 
 ## 版本演进
 
@@ -45,6 +45,12 @@
 - **相比第 7 版**　将业务规则放入 `code/knowledge/` 下的 Markdown 文件，每轮根据关键词和粗意图从有效知识中挑选最多两条，再把片段正文放入模型的用户消息。
 - **如何观察**　`session_state.rag` 记录检索模式、命中片段 ID 和关键词。成本摘要继续展示本地估算的 Token 和费用。
 
+### 第 9 版 · 文档切片与元数据
+
+- **相比第 8 版**　启动时读取知识文档，按 Markdown 二级标题拆成章节，再在每个章节内按字符切片。默认每段最多 160 个字符，相邻片段重叠 32 个字符。每段保留来源、章节标题、编号和元数据。
+- **检索与回答**　每轮在片段正文、标题和元数据中匹配问题关键词，最多取两条。模型收到命中片段的正文、ID、来源、章节和匹配分数。本版使用关键词检索。
+- **如何观察**　在 `session_state.rag` 查看文档数、片段总数、切片参数、命中 ID 和章节。切片参数在 `code/config/settings.py`，修改后重启 Agent。
+
 ## 本地运行
 
 在项目根目录打开 PowerShell。课程参考环境为 Python 3.13。
@@ -60,7 +66,7 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"08"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"09"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -72,17 +78,17 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-08",
+  "session_id": "demo-09",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
-  "user_message": "我是金卡，买降噪耳机活动能不能叠加会员券？"
+  "user_message": "签收七天内，耳机包装配件都在，能无理由退货吗？"
 }
 ```
 
-模型配置可用时，该请求应返回 HTTP `200`，意图为 `promotion_consult`。
+模型配置可用时，该请求应返回 HTTP `200`，意图为 `refund_request`。
 
-- `answer` 是客服回复。观察回复是否以当前活动规则和结算页为准，避免承诺优惠可叠加。
-- `session_state.rag.mode` 应为 `select_relevant_snippets`，`session_state.rag.matched_snippet_ids` 应包含 `promotion-current-audio-offer`。调试台的「RAG 检索」也会显示命中片段。
+- `answer` 是客服回复。观察回复是否带上商品完好、配件齐全等退货条件。
+- `session_state.rag.mode` 应为 `markdown_chunking`。默认知识库有 3 份文档和 49 个切片。该问题命中 `return-after-delivery-c2` 和 `return-after-delivery-c1`，两段都来自「签收后 7 天无理由退货」。
 - `cost_summary` 记录输入、输出和总 Token 的本地估算，以及输入消息字符数。
 
 在调试后台也可以直接查看成本摘要。可用 `AGENT_COURSE_INPUT_CNY_PER_1K` 和 `AGENT_COURSE_OUTPUT_CNY_PER_1K` 分别设置每千输入和输出 Token 的估算单价，单位为人民币。
@@ -95,8 +101,8 @@ python code/main.py
 | `code/api/routes.py` | 注册 `/chat`、`/health` 和 `/capabilities`。 |
 | `code/api/schemas.py` | 定义聊天接口、原始文档、知识片段、命中记录和成本摘要。 |
 | `code/agents/customer_service_agent.py` | 编排意图识别、知识检索、消息组装和模型调用。 |
-| `code/knowledge/` | 保存促销、会员、发票、售后等 Markdown 规则。 |
-| `code/rag/knowledge_base.py` | 解析文档、匹配与排序知识片段、组装模型消息。 |
+| `code/knowledge/` | 保存售后政策、商品指南、物流与发票 FAQ。 |
+| `code/rag/knowledge_base.py` | 解析 Markdown 章节、生成带元数据的切片、检索并组装模型消息。 |
 | `code/models/llm_client.py` | 发送模型消息并提取回复正文。 |
-| `code/config/settings.py` | 读取模型配置、能力声明和知识路径。 |
+| `code/config/settings.py` | 读取模型配置、能力声明和知识路径，定义切片长度与重叠。 |
 | `code/cost/observer.py` | 估算 Token 和费用。 |
