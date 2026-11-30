@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-09-document-chunking",
-    "number": 9,
-    "title": "售后规则要先切开，再给每段贴标签｜文档切片与 Metadata",
-    "summary": "当前版本把 Markdown 知识文档规范化、按章节切片，并为每个 chunk 保留 metadata。"
+    "id": "lesson-10-embedding-retrieval",
+    "number": 10,
+    "title": "第一次向量检索：用户问什么，就找最像的规则｜Embedding 与向量检索",
+    "summary": "当前版本把问题和知识片段转成向量，用相似度、top_k 和 score threshold 选择相关规则。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-09-document-chunking"
+    "version": "lesson-10-embedding-retrieval"
   },
   "endpoints": {
     "health": true,
@@ -25,6 +25,7 @@
     "structured_intent": true,
     "basic_rag": true,
     "document_chunking": true,
+    "vector_retrieval": true,
     "rag_citations": false,
     "tool_calls": false,
     "workflow": false,
@@ -37,7 +38,7 @@
   },
   "disabled_reasons": {
     "reasoning_content": "当前版本只展示公开执行摘要，不展示模型 reasoning_content。",
-    "rag_citations": "本课只整理 chunk 和 metadata，还没有返回引用来源。",
+    "rag_citations": "本课只做向量检索，还没有把命中来源返回给调试后台。",
     "tool_calls": "业务工具还没有接入。",
     "workflow": "售后工作流还没有接入。",
     "human_approval": "HITL 人工确认还没有接入。",

@@ -1,7 +1,4 @@
-"""第 09 课运行配置。
-
-配置集中放在这里，可以让 Agent、RAG 和模型客户端共享同一份路径与环境变量规则。
-"""
+"""第 10 课运行配置。"""
 
 from __future__ import annotations
 
@@ -15,12 +12,19 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 CAPABILITIES_PATH = BASE_DIR / "agent_capabilities.json"
 KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 DEFAULT_COURSE_ENV_PATH = BASE_DIR.parent / "course.env"
-PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
+PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY"}
+DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
+DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
 DEFAULT_INPUT_CNY_PER_1K = 0.001
 DEFAULT_OUTPUT_CNY_PER_1K = 0.002
-CHUNK_SIZE = 160
-CHUNK_OVERLAP = 32
-RAG_TOP_K = 2
+# 第 10 课开始做向量召回，chunk 要尽量保留一条规则的条件、结论和例外口径。
+# 这不是 embedding 模型的固定要求，换知识库或模型后要重新验证检索颗粒度。
+CHUNK_SIZE = 420
+CHUNK_OVERLAP = 80
+TOP_K = 2
+# 这个阈值来自本课正例、负例和边界样本的分数分布：先挡掉明显无关片段，
+# 再交给 top_k 收窄上下文。换模型或知识库后要重新校准，不能把 0.28 当通用标准。
+SCORE_THRESHOLD = 0.28
 
 
 def load_agent_capabilities() -> dict[str, Any]:

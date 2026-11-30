@@ -1,6 +1,6 @@
-"""第 09 课客服 Agent 编排。
+"""第 10 课客服 Agent 编排。
 
-Agent 启动时加载并切好知识，聊天时复用这些 chunk，避免每次请求都重新读文档。
+Agent 负责串起粗意图、向量检索、RAG Prompt、模型回答和成本观察。
 """
 
 from __future__ import annotations
@@ -10,25 +10,22 @@ from course_runtime.course_logging import log_course_event, observe_chat
 import httpx
 
 from api.schemas import ChatRequest, ChatResponse, Intent, IntentResult
-from config.settings import CHUNK_OVERLAP, CHUNK_SIZE, RAG_TOP_K
+from config.settings import SCORE_THRESHOLD, TOP_K
 from cost.observer import build_cost_summary
+from embeddings.client import EmbeddingClient, read_embedding_model_name
 from models.llm_client import call_chat_model
-from rag.knowledge_base import (
-    build_knowledge_chunks_from_documents,
-    load_source_documents,
-    render_chunked_rag_messages,
-    retrieve_chunks,
-)
+from rag.prompting import render_vector_rag_messages
+from rag.vector_store import retrieve_by_vector
 
 
 def first_matched_keywords(message: str, keywords: list[str]) -> list[str]:
-    """返回用户问题里命中的关键词。"""
+    """返回用户问题中命中的关键词。"""
 
     return [keyword for keyword in keywords if keyword.lower() in message]
 
 
 def classify_intent(user_message: str) -> IntentResult:
-    """用关键词识别粗意图，为后续检索提供调试线索。"""
+    """识别粗意图，用于调试展示和 Prompt 背景说明。"""
 
     message = user_message.strip().lower()
     intent_rules: list[tuple[Intent, list[str], str]] = [
@@ -46,32 +43,30 @@ def classify_intent(user_message: str) -> IntentResult:
     return IntentResult(intent="unknown", matched_keywords=[], explanation="没有命中当前版本的粗意图规则。")
 
 
-class Lesson09Agent:
-    """文档切片与 metadata 版 Agent。"""
+class Lesson10Agent:
+    """Embedding 与向量检索版 Agent。"""
 
     def __init__(
         self,
         *,
+        embedding_client: EmbeddingClient | None = None,
         chat_http_client: httpx.Client | None = None,
         chat_api_key: str | None = None,
         chat_base_url: str | None = None,
         chat_model_name: str | None = None,
     ) -> None:
-        """初始化模型配置，并在启动时构建知识 chunk。"""
+        """保存 embedding 与聊天模型配置。"""
 
         self._message_count_by_session: dict[str, int] = {}
+        self._embedding_client = embedding_client
         self._chat_http_client = chat_http_client
         self._chat_api_key = chat_api_key
         self._chat_base_url = chat_base_url
         self._chat_model_name = chat_model_name
 
-        # 生产中的知识索引通常不是每个请求临时重建；本课先用启动时缓存表达这个边界。
-        self._source_documents = load_source_documents()
-        self._knowledge_chunks = build_knowledge_chunks_from_documents(self._source_documents)
-
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """执行一次基于 chunk 的 RAG 问答。"""
+        """执行一次向量检索版 RAG 问答。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
@@ -79,11 +74,11 @@ class Lesson09Agent:
         message_count = self._message_count_by_session[request.session_id]
         intent_result = classify_intent(request.user_message)
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent_result.intent, matched_keywords=intent_result.matched_keywords)
-        chunks = self._knowledge_chunks
-        log_course_event("KNOWLEDGE_CHUNKS_READY", "知识切片已就绪", teaching=True, document_count=len(self._source_documents), chunk_count=len(chunks), chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-        hits = retrieve_chunks(request.user_message, chunks)
-        log_course_event("RAG_RETRIEVED", "知识切片检索完成", teaching=True, hit_count=len(hits), chunk_ids=[hit.chunk.chunk_id for hit in hits])
-        messages = render_chunked_rag_messages(request, intent_result, hits)
+
+        # 第 10 课的关键变化：先把问题 embedding，再和知识向量库做相似度检索。
+        hits = retrieve_by_vector(request.user_message, embedding_client=self._embedding_client)
+        log_course_event("VECTOR_RETRIEVED", "向量检索完成", teaching=True, hit_count=len(hits), threshold=SCORE_THRESHOLD, scores={hit.chunk.chunk_id: hit.score for hit in hits})
+        messages = render_vector_rag_messages(request, intent_result, hits)
         answer = call_chat_model(
             messages,
             http_client=self._chat_http_client,
@@ -93,12 +88,12 @@ class Lesson09Agent:
         )
         cost_summary = build_cost_summary(messages, answer)
         reasoning_summary = [
-            "后端启动时读取 Markdown 知识文档，并按章节切成知识片段。",
-            f"本轮从 {len(chunks)} 个 chunk 中命中 {len(hits)} 个相关片段。",
-            "第 09 课只整理可检索知识结构，还没有接入向量检索或 citations。",
+            "后端调用商用 embedding 模型，把用户问题和知识片段都转成向量。",
+            f"本轮按 cosine similarity 返回 {len(hits)} 个高于阈值的 top_k 片段。",
+            "第 10 课只讲 embedding 与向量检索，citations 到下一课再进入响应格式。",
         ]
         session_state = {
-            "agent_version": "lesson-09-document-chunking",
+            "agent_version": "lesson-10-embedding-retrieval",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -108,21 +103,19 @@ class Lesson09Agent:
                 "page_context": request.runtime_context or {},
             },
             "rag": {
-                "mode": "markdown_chunking",
-                "document_count": len(self._source_documents),
-                "chunk_count": len(chunks),
-                "chunk_size": CHUNK_SIZE,
-                "chunk_overlap": CHUNK_OVERLAP,
-                "top_k": RAG_TOP_K,
+                "mode": "vector_retrieval",
+                "embedding_model": read_embedding_model_name(),
+                "top_k": TOP_K,
+                "score_threshold": SCORE_THRESHOLD,
                 "retrieved_count": len(hits),
                 "matched_chunk_ids": [hit.chunk.chunk_id for hit in hits],
-                "matched_sections": [hit.chunk.section for hit in hits],
+                "scores": {hit.chunk.chunk_id: hit.score for hit in hits},
             },
             "cost_observation": {
                 "prompt_tokens": cost_summary.prompt_tokens,
                 "context_chars": cost_summary.context_chars,
             },
-            "next_gap": "知识已经切成片段，但现在仍靠关键词命中；下一步要把文本变成向量再检索。",
+            "next_gap": "向量检索能找相似片段，但老板还看不到回答来源；下一步要返回 citations。",
         }
         return ChatResponse(
             session_id=request.session_id,

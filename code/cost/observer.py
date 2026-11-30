@@ -1,4 +1,4 @@
-"""第 09 课成本观察工具。"""
+"""第 10 课成本观察工具。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def estimate_messages_tokens(messages: list[dict[str, str]]) -> tuple[int, int]:
 
 
 def read_price_per_1k(name: str, default: float) -> float:
-    """读取每千 token 单价，非法值回退到默认值。"""
+    """读取每千 token 单价，非法值回退到课程默认值。"""
 
     raw_value = os.getenv(name)
     if raw_value is None:
@@ -36,7 +36,7 @@ def read_price_per_1k(name: str, default: float) -> float:
 
 
 def build_cost_summary(messages: list[dict[str, str]], answer: str) -> CostSummary:
-    """构造本轮回答的成本趋势摘要。"""
+    """根据 Prompt 和回答估算本轮成本趋势。"""
 
     prompt_tokens, context_chars = estimate_messages_tokens(messages)
     answer_tokens = estimate_tokens(answer)

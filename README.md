@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 9 版。Agent 启动时按 Markdown 章节构建带来源和元数据的知识切片。收到问题后按关键词选取相关切片，再将命中切片与用户原话一起交给模型。
+当前为第 10 版。Agent 将用户问题与知识片段转成向量，通过余弦相似度选出相关片段，再将命中正文和用户原话交给聊天模型。
 
 ## 版本演进
 
@@ -51,6 +51,12 @@
 - **检索与回答**　每轮在片段正文、标题和元数据中匹配问题关键词，最多取两条。模型收到命中片段的正文、ID、来源、章节和匹配分数。本版使用关键词检索。
 - **如何观察**　在 `session_state.rag` 查看文档数、片段总数、切片参数、命中 ID 和章节。切片参数在 `code/config/settings.py`，修改后重启 Agent。
 
+### 第 10 版 · Embedding 与向量检索
+
+- **相比第 9 版**　保留 Markdown 章节与元数据，将默认切片大小调整为 420 字符、重叠量调整为 80 字符。知识片段首次用于检索时批量向量化，向量库缓存在进程内存。
+- **检索与回答**　普通问题只给当前有效片段打分，历史活动或复盘问题允许历史片段参与。按余弦相似度筛选，默认阈值为 0.28，最多取两条。命中片段的 ID、分数和正文会随用户原话送给聊天模型。
+- **如何观察**　在 `session_state.rag` 查看 Embedding 模型、阈值、片段 ID 和分数。零命中时 `retrieved_count` 为 0，模型会收到缺少可靠依据的提示。达到阈值的片段仍可能与实际业务问题无关。
+
 ## 本地运行
 
 在项目根目录打开 PowerShell。课程参考环境为 Python 3.13。
@@ -61,12 +67,12 @@ $env:AGENT_OPENAI_API_KEY = "替换为你的模型服务 API Key"
 python code/main.py
 ```
 
-默认使用硅基流动的接口和 `Qwen/Qwen3-8B` 模型。切换模型服务时，可以设置 `AGENT_OPENAI_BASE_URL` 和 `AGENT_OPENAI_MODEL`。也可以沿用项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。请将真实 Key 保存在本地。
+默认使用硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可通过 `AGENT_OPENAI_BASE_URL` 设置服务地址，并通过 `AGENT_OPENAI_MODEL` 和 `AGENT_EMBEDDING_MODEL` 分别设置两个模型。也可以沿用项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。请将真实 Key 保存在本地。
 
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"09"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"10"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -78,7 +84,7 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-09",
+  "session_id": "demo-10",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
   "user_message": "签收七天内，耳机包装配件都在，能无理由退货吗？"
@@ -88,7 +94,7 @@ python code/main.py
 模型配置可用时，该请求应返回 HTTP `200`，意图为 `refund_request`。
 
 - `answer` 是客服回复。观察回复是否带上商品完好、配件齐全等退货条件。
-- `session_state.rag.mode` 应为 `markdown_chunking`。默认知识库有 3 份文档和 49 个切片。该问题命中 `return-after-delivery-c2` 和 `return-after-delivery-c1`，两段都来自「签收后 7 天无理由退货」。
+- `session_state.rag.mode` 应为 `vector_retrieval`。查看 `retrieved_count`、`matched_chunk_ids` 和 `scores`，命中结果以本次模型返回的相似度为准。
 - `cost_summary` 记录输入、输出和总 Token 的本地估算，以及输入消息字符数。
 
 在调试后台也可以直接查看成本摘要。可用 `AGENT_COURSE_INPUT_CNY_PER_1K` 和 `AGENT_COURSE_OUTPUT_CNY_PER_1K` 分别设置每千输入和输出 Token 的估算单价，单位为人民币。
@@ -99,10 +105,13 @@ python code/main.py
 | --- | --- |
 | `code/main.py` | 组装 FastAPI 应用，启动聊天服务。 |
 | `code/api/routes.py` | 注册 `/chat`、`/health` 和 `/capabilities`。 |
-| `code/api/schemas.py` | 定义聊天接口、原始文档、知识片段、命中记录和成本摘要。 |
+| `code/api/schemas.py` | 定义聊天接口、原始文档、知识片段、向量记录、命中记录和成本摘要。 |
 | `code/agents/customer_service_agent.py` | 编排意图识别、知识检索、消息组装和模型调用。 |
-| `code/knowledge/` | 保存售后政策、商品指南、物流与发票 FAQ。 |
-| `code/rag/knowledge_base.py` | 解析 Markdown 章节、生成带元数据的切片、检索并组装模型消息。 |
+| `code/knowledge/` | 保存售后、商品、物流、订单、支付、发票、会员、活动和投诉规则。 |
+| `code/rag/knowledge_base.py` | 解析 Markdown 章节、构建切片并筛选检索候选。 |
+| `code/embeddings/client.py` | 调用 Embedding 接口并缓存文本向量。 |
+| `code/rag/vector_store.py` | 缓存知识向量，计算相似度并筛选命中。 |
+| `code/rag/prompting.py` | 将命中片段、用户事实和原问题组装成模型消息。 |
 | `code/models/llm_client.py` | 发送模型消息并提取回复正文。 |
-| `code/config/settings.py` | 读取模型配置、能力声明和知识路径，定义切片长度与重叠。 |
+| `code/config/settings.py` | 读取模型配置、能力声明和知识路径，定义 Embedding 配置、切片参数与召回阈值。 |
 | `code/cost/observer.py` | 估算 Token 和费用。 |

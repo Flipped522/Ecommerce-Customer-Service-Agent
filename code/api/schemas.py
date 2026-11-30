@@ -1,6 +1,6 @@
-"""第 09 课数据结构。
+"""第 10 课数据结构。
 
-这一课新增 `KnowledgeChunk`，让知识从“整段 Markdown”变成可索引、可调试的片段。
+这一课新增 `VectorRecord`，表示一个知识 chunk 及其 embedding。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ class ChatRequest(BaseModel):
 
 
 class IntentResult(BaseModel):
-    """粗意图识别结果，用来辅助检索和调试展示。"""
+    """粗意图识别结果，用于调试和 Prompt 说明。"""
 
     intent: Intent
     matched_keywords: list[str] = Field(default_factory=list)
@@ -54,34 +54,43 @@ class SourceDocument(BaseModel):
 
 
 class KnowledgeSection(BaseModel):
-    """按 Markdown 二级标题切出的业务章节。"""
+    """按 Markdown 标题解析出来的业务章节。"""
 
     source_path: str
     document_title: str
     section_index: int
     section: str
+    chunk_id: str | None = None
+    keywords: list[str] = Field(default_factory=list)
+    effective_status: str = "active"
     text: str
     metadata: dict[str, Any]
 
 
 class KnowledgeChunk(BaseModel):
-    """最终进入检索候选集的知识片段。"""
+    """用于 embedding 和向量召回的知识片段。"""
 
     chunk_id: str
+    title: str
     source_path: str
-    document_title: str
     section: str
-    chunk_index: int
+    keywords: list[str]
+    effective_status: str = "active"
     text: str
-    metadata: dict[str, Any]
+
+
+class VectorRecord(BaseModel):
+    """向量库中的一条记录：知识片段加对应 embedding。"""
+
+    chunk: KnowledgeChunk
+    embedding: list[float]
 
 
 class KnowledgeHit(BaseModel):
-    """一次 chunk 检索命中的结果。"""
+    """向量检索命中的知识片段和相似度分数。"""
 
     chunk: KnowledgeChunk
     score: float = Field(ge=0, le=1)
-    matched_terms: list[str]
 
 
 class CostSummary(BaseModel):
