@@ -1,4 +1,8 @@
-"""Pydantic 请求响应模型。早期课程从这里建立稳定 API 契约。"""
+"""第 08 课的请求、响应和 RAG 数据结构。
+
+这些 Pydantic 模型是模块之间的契约：API、Agent、RAG 和成本观察都通过
+明确结构传递数据，而不是把临时 dict 一路传到底。
+"""
 
 from __future__ import annotations
 
@@ -20,6 +24,8 @@ Intent = Literal[
 
 
 class ChatRequest(BaseModel):
+    """调试后台发给 Agent 的一次聊天请求。"""
+
     session_id: str = Field(..., description="当前对话会话 ID")
     runtime_user_id: str = Field(..., description="调试后台当前选择的可信用户 ID")
     runtime_nickname: str | None = Field(default=None, description="调试后台当前选择的用户昵称")
@@ -32,30 +38,60 @@ class ChatRequest(BaseModel):
 
 
 class IntentResult(BaseModel):
+    """粗意图识别结果，先给 RAG 一个很轻的检索方向。"""
+
     intent: Intent
     matched_keywords: list[str] = Field(default_factory=list)
     explanation: str
 
 
-class PromptFragment(BaseModel):
-    fragment_id: str
+class SourceDocument(BaseModel):
+    """知识库里的 Markdown 原文。"""
+
+    source_path: str
     title: str
-    priority: int
-    enabled: bool = True
-    applies_to: list[str]
-    tags: list[str] = Field(default_factory=list)
-    content: str
+    metadata: dict[str, Any]
+    body: str
+
+
+class KnowledgeSection(BaseModel):
+    """从 Markdown 文档中粗读出来的业务章节。"""
+
+    source_path: str
+    document_title: str
+    section_index: int
+    section: str
+    snippet_id: str | None = None
+    keywords: list[str] = Field(default_factory=list)
+    effective_status: str = "active"
+    text: str
+
+
+class KnowledgeSnippet(BaseModel):
+    """第 08 课最小知识片段；chunk 和引用来源会在 RAG 链路里继续补齐。"""
+
+    snippet_id: str
+    title: str
+    topic: str
+    keywords: list[str]
+    effective_status: str = "active"
+    text: str
+
+
+class KnowledgeHit(BaseModel):
+    """一次检索命中的知识片段及其调试信息。"""
+
+    snippet: KnowledgeSnippet
+    score: float = Field(ge=0, le=1)
+    matched_keywords: list[str]
 
 
 class CostSummary(BaseModel):
-    """第 07 课新增的 token 观察结果。"""
+    """把 Prompt 和回答长度转成可观察的成本摘要。"""
 
     prompt_tokens: int
     answer_tokens: int
     total_tokens: int
-    # token_source 让你知道本轮成本来自平台 usage，还是本地估算兜底。
-    token_source: Literal["model_usage", "local_estimate"]
-    usage_details: dict[str, Any] = Field(default_factory=dict)
     estimated_input_cost_cny: float
     estimated_output_cost_cny: float
     estimated_total_cost_cny: float
@@ -63,22 +99,9 @@ class CostSummary(BaseModel):
     pricing_note: str
 
 
-class TokenUsage(BaseModel):
-    """模型平台返回的 usage 标准化结果。"""
-
-    prompt_tokens: int
-    answer_tokens: int
-    total_tokens: int
-    details: dict[str, Any] = Field(default_factory=dict)
-
-
-class ChatModelResult(BaseModel):
-    # 模型客户端从第 07 课开始同时返回 answer 和 usage，方便成本模块独立观察。
-    answer: str
-    usage: TokenUsage | None = None
-
-
 class ChatResponse(BaseModel):
+    """Agent 返回给调试后台的完整响应。"""
+
     session_id: str
     answer: str
     intent: Intent

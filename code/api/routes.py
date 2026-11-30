@@ -1,38 +1,41 @@
-"""FastAPI 路由层，只负责 HTTP 接入和调用 Agent，不承载业务判断。"""
+"""FastAPI 路由只负责把 HTTP 请求交给 Agent。
+
+第 08 课开始出现 RAG，但路由层仍然保持很薄：它不关心怎么检索知识，
+只负责暴露 `/health`、`/capabilities` 和 `/chat` 这几个稳定入口。
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter
 
+from agents.customer_service_agent import Lesson08Agent
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
-def create_router(agent_provider: Any) -> APIRouter:
-    """创建第 07 课路由，对外暴露新增的 `cost_summary` 响应契约。"""
+def create_router(agent_provider: Callable[[], Lesson08Agent]) -> APIRouter:
+    """创建课程后端路由，并通过 provider 取得当前 Agent 实例。"""
 
-    # 课程重点：新增 cost_summary 后，API 层仍只负责暴露契约，不计算 token。
     router = APIRouter()
 
     @router.get("/health")
     def health() -> dict[str, str]:
-        """返回当前 lesson 后端是否已启动。"""
+        """返回轻量健康检查，方便前端和测试确认当前课后端已启动。"""
 
-        return {"status": "ok", "lesson": "07"}
+        return {"status": "ok", "lesson": "08"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
-        """返回调试后台可观察能力声明。"""
+        """返回调试后台需要的能力开关。"""
 
         return load_agent_capabilities()
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """接收聊天请求，并返回回答、Prompt 状态和成本摘要。"""
+        """把一次客服对话请求交给 Agent 编排层处理。"""
 
-        # token 观察在 cost/observer.py，路由层不混入成本计算细节。
         return agent_provider().chat(request)
 
     return router

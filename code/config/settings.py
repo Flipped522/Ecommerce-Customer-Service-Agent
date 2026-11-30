@@ -1,4 +1,7 @@
-"""运行配置层，集中读取课程环境变量、能力声明和模型连接参数。"""
+"""第 08 课运行配置。
+
+配置集中放在这里，可以让 Agent、RAG 和模型客户端共享同一份路径与环境变量规则。
+"""
 
 from __future__ import annotations
 
@@ -8,35 +11,25 @@ from pathlib import Path
 from typing import Any
 
 
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-CAPABILITIES_PATH = BACKEND_DIR / "agent_capabilities.json"
-PROMPT_REGISTRY_PATH = BACKEND_DIR / "prompt_registry.json"
-# 默认读取项目根目录的 course.env。
-DEFAULT_COURSE_ENV_PATH = BACKEND_DIR.parent / "course.env"
-PLACEHOLDER_API_KEYS = {
-    "",
-    "你的模型平台 Key",
-    "your-api-key",
-    "YOUR_API_KEY",
-    "sk-your-openai-compatible-key",
-    "your-api-key-here",
-    "replace-me",
-}
-
-
+BASE_DIR = Path(__file__).resolve().parents[1]
+CAPABILITIES_PATH = BASE_DIR / "agent_capabilities.json"
+KNOWLEDGE_DIR = BASE_DIR / "knowledge"
+DEFAULT_COURSE_ENV_PATH = BASE_DIR.parent / "course.env"
+PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
 DEFAULT_INPUT_CNY_PER_1K = 0.001
 DEFAULT_OUTPUT_CNY_PER_1K = 0.002
+RAG_TOP_K = 2
 
 
 def load_agent_capabilities() -> dict[str, Any]:
-    """读取给调试后台使用的配置，不参与 `/chat` 主流程。"""
+    """读取调试后台能力声明。"""
 
     with CAPABILITIES_PATH.open(encoding="utf-8") as file:
         return json.load(file)
 
 
 def load_course_env() -> Path | None:
-    """读取项目根目录或 AGENT_COURSE_ENV 指定的配置。"""
+    """把统一课程环境文件加载到进程环境变量中。"""
 
     env_path = Path(os.getenv("AGENT_COURSE_ENV", str(DEFAULT_COURSE_ENV_PATH))).expanduser()
     if not env_path.exists():
@@ -55,7 +48,6 @@ def load_course_env() -> Path | None:
 
 
 def api_key_is_missing(api_key: str | None) -> bool:
-    """判断模型 Key 是否缺失或仍是课程占位值。"""
+    """识别空 Key 和课程模板里的占位 Key。"""
 
-    # 占位 Key 要当成未配置处理，不能让它一路打到模型平台才失败。
     return api_key is None or api_key.strip() in PLACEHOLDER_API_KEYS
