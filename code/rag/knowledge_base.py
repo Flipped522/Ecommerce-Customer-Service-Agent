@@ -1,4 +1,8 @@
-"""第 10 课 Markdown 到知识 chunk 的处理。"""
+"""第 11 课 Markdown 到知识 chunk 的处理。
+
+citations 追的是 chunk_id 和 source_path；这两个字段来自源文档章节上的 metadata，
+不是模型临场编出来的“出处”。
+"""
 
 from __future__ import annotations
 
@@ -194,7 +198,7 @@ def build_knowledge_chunks(
 
 
 def load_knowledge_chunks() -> list[KnowledgeChunk]:
-    """加载当前课默认知识 chunk。"""
+    """从 Markdown 原文构建当前版本使用的最小知识片段。"""
 
     return build_knowledge_chunks()
 

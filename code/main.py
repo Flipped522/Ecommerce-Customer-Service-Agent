@@ -1,4 +1,4 @@
-"""第 10 课后端入口。"""
+"""第 11 课后端入口。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson10Agent
+from agents.customer_service_agent import Lesson11Agent
 from api.routes import create_router
 
 
 def create_app() -> FastAPI:
-    """创建 FastAPI 应用并挂载第 10 课路由。"""
-    app = FastAPI(title="Lesson 10 Xiaozhe Agent Embedding Retrieval")
+    """创建 FastAPI 应用并挂载第 11 课路由。"""
+    app = FastAPI(title="Lesson 11 Xiaozhe Agent RAG Citations")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -29,7 +29,7 @@ def create_app() -> FastAPI:
     return app
 
 
-agent = Lesson10Agent()
+agent = Lesson11Agent()
 app = create_app()
 
 

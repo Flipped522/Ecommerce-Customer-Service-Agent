@@ -1,6 +1,6 @@
-"""第 10 课数据结构。
+"""第 11 课数据结构。
 
-这一课新增 `VectorRecord`，表示一个知识 chunk 及其 embedding。
+这一课在向量检索结果上新增 citations，让回答能追溯到真实知识片段。
 """
 
 from __future__ import annotations
@@ -93,6 +93,17 @@ class KnowledgeHit(BaseModel):
     score: float = Field(ge=0, le=1)
 
 
+class Citation(BaseModel):
+    """调试后台、评测和排错使用的引用证据。"""
+
+    citation_id: str
+    source_title: str
+    source_path: str
+    chunk_id: str
+    score: float
+    snippet: str
+
+
 class CostSummary(BaseModel):
     """一次回答的成本趋势摘要。"""
 
@@ -107,12 +118,12 @@ class CostSummary(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """Agent 返回给调试后台的完整响应。"""
+    """第 11 课开始返回 RAG citations。"""
 
     session_id: str
     answer: str
     intent: Intent
-    intent_result: IntentResult
+    citations: list[Citation]
     cost_summary: CostSummary
     reasoning_summary: list[str]
     session_state: dict[str, Any]

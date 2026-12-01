@@ -1,4 +1,4 @@
-"""聊天模型调用封装。"""
+"""第 11 课聊天模型调用封装。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def call_chat_model(
     load_course_env()
     resolved_api_key = api_key or os.getenv("AGENT_OPENAI_API_KEY")
     if api_key_is_missing(resolved_api_key):
-        return "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成 Markdown 切片和 metadata 组织。"
+        return "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成向量检索、模型回答和 citations 返回链路。"
 
     resolved_base_url = (base_url or os.getenv("AGENT_OPENAI_BASE_URL", "https://api.siliconflow.cn/v1")).rstrip("/")
     resolved_model = model or os.getenv("AGENT_OPENAI_MODEL", "Qwen/Qwen3-8B")

@@ -1,4 +1,4 @@
-"""第 10 课运行配置。"""
+"""第 11 课运行配置。"""
 
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ CHUNK_SIZE = 420
 CHUNK_OVERLAP = 80
 TOP_K = 2
 # 这个阈值来自本课正例、负例和边界样本的分数分布：先挡掉明显无关片段，
-# 再交给 top_k 收窄上下文。换模型或知识库后要重新校准，不能把 0.28 当通用标准。
-SCORE_THRESHOLD = 0.28
+# 再交给 top_k 收窄上下文。换模型或知识库后要重新校准，不能把 0.30 当通用标准。
+SCORE_THRESHOLD = 0.30
 
 
 def load_agent_capabilities() -> dict[str, Any]:

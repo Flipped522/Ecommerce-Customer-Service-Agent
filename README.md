@@ -1,61 +1,106 @@
 # 电商客服 Agent
 
-当前为第 10 版。Agent 将用户问题与知识片段转成向量，通过余弦相似度选出相关片段，再将命中正文和用户原话交给聊天模型。
+当前为第 11 版。Agent 将向量检索命中的知识片段交给聊天模型，并通过 `citations` 返回片段的来源、编号、分数和原文，方便核对回答依据。
 
 ## 版本演进
 
 ### 第 1 版 · 模型接入
 
-- **主要内容**　用 Python 脚本调用聊天模型。将客服指令放入 `system` 消息，将示例问题放入 `user` 消息，提取回复正文并在终端显示。
-- **本版变化**　建立项目的第一条模型调用链路，验证从组装消息到读取回复的全过程。入口是 `code/main.py`。
+- **解决的问题**　先验证客服模型能完成一次问答。
+- **实现方式**　入口脚本组装系统指令和示例问题，请求聊天模型后提取第一条候选的回复正文。
+
+以下为简化代码片段。
+
+```python
+messages = [
+    {"role": "system", "content": customer_service_prompt},
+    {"role": "user", "content": question},
+]
+```
 
 ### 第 2 版 · 聊天接口
 
-- **主要内容**　将模型调用封装成 FastAPI 的 `POST /chat` 服务。接口接收用户问题、会话 ID 和运行时身份字段，返回 `answer` 与 `session_state`。
-- **相比第 1 版**　调用入口从终端示例扩展到 HTTP，调试后台可以发送任意用户问题。新增请求与响应校验、`/health`、`/capabilities` 和按 `session_id` 保存的进程内消息计数。此时 `llm_client.py` 接收用户问题字符串，并在内部组装模型消息。
+- **解决的问题**　固定在脚本里的问题无法由前端动态提交。
+- **实现方式**　FastAPI 提供 `POST /chat`，用请求模型校验会话 ID、用户身份和问题，再交给 Agent 处理。后端按 `session_id` 在进程内计数。
 
 ### 第 3 版 · LLM 客服边界
 
-- **主要内容**　让模型按电商客服身份回答，并在接口响应中公开回答来源和业务能力边界。当前回答来源标记为 `llm_only`，活动规则、订单物流、退款政策和业务工具尚未接入。
-- **相比第 2 版**　客服 Prompt 移到 Agent 层，由 `build_customer_service_messages()` 组装 `system` 和 `user` 消息。模型客户端接收完整的 `messages` 列表，负责发送请求和提取回复。聊天请求新增 `reasoning_view` 和 `debug`，供调试接口承载观察选项。
-- **如何观察**　`POST /chat` 新增后端生成的固定公开摘要 `reasoning_summary`，并在 `session_state.llm_customer_boundary` 中返回能力状态。`GET /capabilities` 声明支持公开摘要。
+- **解决的问题**　客服回复需要明确自己掌握哪些业务事实。
+- **实现方式**　Agent 把客服身份与能力边界写入系统消息，同时在响应中公开 `llm_only` 来源和能力摘要。订单、物流与退款等事实需要后续接入业务数据。
 
 ### 第 4 版 · 结构化输出与意图识别
 
-- **本版变化**　先识别用户意图，再按意图和客服边界生成回复。高置信规则结果直接采用，规则拿不准时尝试分类模型。分类失败时将意图标为 `unknown`。
-- **如何观察**　`intent_result.source` 记录意图来源。规则直出为 `rules`，模型分类为 `classifier`，分类兜底为 `rules_fallback`。`session_state.model_answer` 记录最终回复及其生成状态。
+- **解决的问题**　订单、退款和促销等问题需要可供程序使用的意图标签。
+- **实现方式**　先应用关键词规则，规则难以确定时请求分类模型。响应通过 `intent_result.source` 记录分类来源，无法判断时可回退到 `unknown`。
 
 ### 第 5 版 · Prompt 边界与全量规则注入
 
-- **本版变化**　用关键词划分粗意图。system 消息指定客服身份、事实优先级和承诺边界，user 消息包含用户原话和全部内置规则。规则文档由 Python 中的 PolicyDocument 条目模拟。
-- **如何观察**　在 session_state.prompt_context 中查看文档数量、估算 token 和新旧规则冲突线索。冲突检测按关键词记录线索。当前规则优先的要求交给模型执行。
+- **解决的问题**　模型缺少具体条款时容易自行补全时效、资格和承诺。
+- **实现方式**　将内置规则和用户原话一同送给模型，并在系统指令中约束事实优先级。规则全量注入，随着文档增加，每轮上下文也会增长。
 
 ### 第 6 版 · Prompt 模板与注册表
 
-- **相比第 5 版**　将规则正文和适用意图、启用状态、优先级放入 `code/prompt_registry.json`。每轮先判断粗意图，再筛选已启用且适用的片段，按优先级降序拼入系统消息。用户原话和运行时用户事实放入用户消息。
-- **如何观察**　`session_state.prompt_registry` 记录模板名称、选中片段、各自优先级和停用片段。
+- **解决的问题**　不同问题共享整套规则，会携带大量无关文本。
+- **实现方式**　把提示词片段移到 JSON 注册表，按启用状态和适用意图筛选，再按优先级降序拼装。业务规则可以独立于 Agent 编排维护。
+
+以下为简化代码片段。
+
+```python
+selected = [
+    fragment for fragment in fragments
+    if fragment.enabled
+    and ("all" in fragment.applies_to or intent in fragment.applies_to)
+]
+selected = sorted(selected, key=lambda fragment: fragment.priority, reverse=True)
+```
 
 ### 第 7 版 · Token 与成本观察
 
-- **相比第 6 版**　模型客户端同时返回回答和用量。优先采用平台返回的 `usage`，缺少可用数据时按文本做本地估算。输入和输出分别计价，金额以人民币展示，实际费用以平台账单为准。
-- **如何观察**　`cost_summary` 显示输入、输出、总 Token、输入字符数和估算费用。`token_source` 为 `model_usage` 或 `local_estimate`。`session_state.cost_log` 返回当前会话的记录条数和最新一条，重启后重新计数。
+- **解决的问题**　提示词变长后，需要量化一次请求的 Token 用量和费用。
+- **实现方式**　优先使用模型平台返回的 `usage`，缺失时按文本估算。输入和输出按各自的每千 Token 单价计费，并在响应中标明用量来源。
+
+以下为简化代码片段。
+
+```python
+input_cost = prompt_tokens / 1000 * input_price_per_1k
+output_cost = answer_tokens / 1000 * output_price_per_1k
+```
 
 ### 第 8 版 · 基础 RAG
 
-- **相比第 7 版**　将业务规则放入 `code/knowledge/` 下的 Markdown 文件，每轮根据关键词和粗意图从有效知识中挑选最多两条，再把片段正文放入模型的用户消息。
-- **如何观察**　`session_state.rag` 记录检索模式、命中片段 ID 和关键词。成本摘要继续展示本地估算的 Token 和费用。
+- **解决的问题**　同一个意图下的问题可能需要不同条款，按场景选模板仍会带入多余规则。
+- **实现方式**　将业务规则放入 Markdown 知识库，按问题关键词和粗意图挑选最多两条有效知识，把命中正文交给模型。
 
 ### 第 9 版 · 文档切片与元数据
 
-- **相比第 8 版**　启动时读取知识文档，按 Markdown 二级标题拆成章节，再在每个章节内按字符切片。默认每段最多 160 个字符，相邻片段重叠 32 个字符。每段保留来源、章节标题、编号和元数据。
-- **检索与回答**　每轮在片段正文、标题和元数据中匹配问题关键词，最多取两条。模型收到命中片段的正文、ID、来源、章节和匹配分数。本版使用关键词检索。
-- **如何观察**　在 `session_state.rag` 查看文档数、片段总数、切片参数、命中 ID 和章节。切片参数在 `code/config/settings.py`，修改后重启 Agent。
+- **解决的问题**　整篇文档太长，命中一条规则时也很难定位出处。
+- **实现方式**　先按 Markdown 二级标题拆章节，再按字符切片。默认片段大小 160 字符、重叠 32 字符。片段保留来源、标题、编号和元数据，重叠可减少规则在切片边界被截断的影响。
 
 ### 第 10 版 · Embedding 与向量检索
 
-- **相比第 9 版**　保留 Markdown 章节与元数据，将默认切片大小调整为 420 字符、重叠量调整为 80 字符。知识片段首次用于检索时批量向量化，向量库缓存在进程内存。
-- **检索与回答**　普通问题只给当前有效片段打分，历史活动或复盘问题允许历史片段参与。按余弦相似度筛选，默认阈值为 0.28，最多取两条。命中片段的 ID、分数和正文会随用户原话送给聊天模型。
-- **如何观察**　在 `session_state.rag` 查看 Embedding 模型、阈值、片段 ID 和分数。零命中时 `retrieved_count` 为 0，模型会收到缺少可靠依据的提示。达到阈值的片段仍可能与实际业务问题无关。
+- **解决的问题**　关键词依赖词面重合，用户换一种问法可能漏掉相关规则。
+- **实现方式**　用 Embedding 将问题和知识片段转成向量，片段向量缓存在进程内。按余弦相似度筛选候选，默认阈值为 0.28，最多取两条。
+
+以下为简化代码片段。
+
+```python
+eligible = [hit for hit in candidates if hit.score >= threshold]
+hits = sorted(eligible, key=lambda hit: hit.score, reverse=True)[:top_k]
+```
+
+### 第 11 版 · RAG 引用来源
+
+- **解决的问题**　只有命中 ID 和分数时，调用方难以拿到支持回答的原文。
+- **实现方式**　后端将本轮命中转换为 `citations`，返回文件路径、片段编号、相似度和原文。同一批片段也用于构建模型消息。阈值上调为 0.30。零命中的寒暄返回固定话术，其他零命中问题给出无可靠依据的提示。纯问候有检索命中时仍可能带引用。
+
+以下为简化代码片段。
+
+```python
+citations = build_citations(hits)
+if hits:
+    messages = render_cited_rag_messages(request, intent, hits)
+    # 模型调用使用这组消息。
+```
 
 ## 本地运行
 
@@ -72,7 +117,7 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"10"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"11"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -84,7 +129,7 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-10",
+  "session_id": "demo-11",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
   "user_message": "签收七天内，耳机包装配件都在，能无理由退货吗？"
@@ -95,6 +140,7 @@ python code/main.py
 
 - `answer` 是客服回复。观察回复是否带上商品完好、配件齐全等退货条件。
 - `session_state.rag.mode` 应为 `vector_retrieval`。查看 `retrieved_count`、`matched_chunk_ids` 和 `scores`，命中结果以本次模型返回的相似度为准。
+- `citations` 记录本轮召回的片段。查看 `source_path`、`chunk_id` 和 `snippet`，核对它们是否支持回复中的退货条件。
 - `cost_summary` 记录输入、输出和总 Token 的本地估算，以及输入消息字符数。
 
 在调试后台也可以直接查看成本摘要。可用 `AGENT_COURSE_INPUT_CNY_PER_1K` 和 `AGENT_COURSE_OUTPUT_CNY_PER_1K` 分别设置每千输入和输出 Token 的估算单价，单位为人民币。
@@ -105,13 +151,12 @@ python code/main.py
 | --- | --- |
 | `code/main.py` | 组装 FastAPI 应用，启动聊天服务。 |
 | `code/api/routes.py` | 注册 `/chat`、`/health` 和 `/capabilities`。 |
-| `code/api/schemas.py` | 定义聊天接口、原始文档、知识片段、向量记录、命中记录和成本摘要。 |
-| `code/agents/customer_service_agent.py` | 编排意图识别、知识检索、消息组装和模型调用。 |
+| `code/api/schemas.py` | 定义聊天接口、原始文档、知识片段、向量记录、命中记录、引用和成本摘要。 |
+| `code/agents/customer_service_agent.py` | 编排知识检索、意图识别、引用生成、消息组装和模型调用。 |
 | `code/knowledge/` | 保存售后、商品、物流、订单、支付、发票、会员、活动和投诉规则。 |
 | `code/rag/knowledge_base.py` | 解析 Markdown 章节、构建切片并筛选检索候选。 |
 | `code/embeddings/client.py` | 调用 Embedding 接口并缓存文本向量。 |
 | `code/rag/vector_store.py` | 缓存知识向量，计算相似度并筛选命中。 |
-| `code/rag/prompting.py` | 将命中片段、用户事实和原问题组装成模型消息。 |
 | `code/models/llm_client.py` | 发送模型消息并提取回复正文。 |
 | `code/config/settings.py` | 读取模型配置、能力声明和知识路径，定义 Embedding 配置、切片参数与召回阈值。 |
 | `code/cost/observer.py` | 估算 Token 和费用。 |
