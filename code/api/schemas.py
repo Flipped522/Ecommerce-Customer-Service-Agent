@@ -1,6 +1,6 @@
-"""第 11 课数据结构。
+"""第 12 课数据结构。
 
-这一课在向量检索结果上新增 citations，让回答能追溯到真实知识片段。
+这一课保留 citations，并新增 RAG 质量检查结果。
 """
 
 from __future__ import annotations
@@ -34,14 +34,6 @@ class ChatRequest(BaseModel):
     reasoning_view: ReasoningView = "default"
     debug: bool = True
     runtime_context: dict[str, Any] | None = None
-
-
-class IntentResult(BaseModel):
-    """粗意图识别结果，用于调试和 Prompt 说明。"""
-
-    intent: Intent
-    matched_keywords: list[str] = Field(default_factory=list)
-    explanation: str
 
 
 class SourceDocument(BaseModel):
@@ -79,18 +71,18 @@ class KnowledgeChunk(BaseModel):
     text: str
 
 
-class VectorRecord(BaseModel):
-    """向量库中的一条记录：知识片段加对应 embedding。"""
-
-    chunk: KnowledgeChunk
-    embedding: list[float]
-
-
 class KnowledgeHit(BaseModel):
     """向量检索命中的知识片段和相似度分数。"""
 
     chunk: KnowledgeChunk
     score: float = Field(ge=0, le=1)
+
+
+class VectorRecord(BaseModel):
+    """进程内向量库保存的一条知识向量记录。"""
+
+    chunk: KnowledgeChunk
+    embedding: list[float]
 
 
 class Citation(BaseModel):
@@ -117,8 +109,39 @@ class CostSummary(BaseModel):
     pricing_note: str
 
 
+class RagQualityCase(BaseModel):
+    """固定问题集里的一条 RAG 质量用例。"""
+
+    case_id: str
+    question: str
+    expected_chunk_ids: list[str]
+    must_fallback: bool = False
+
+
+class RagQualityCaseResult(BaseModel):
+    """一条质量用例的召回、精确率和兜底判断结果。"""
+
+    case_id: str
+    retrieved_chunk_ids: list[str]
+    expected_chunk_ids: list[str]
+    recall_at_k: float
+    precision_at_k: float
+    fallback: bool
+    passed: bool
+
+
+class RagQualitySummary(BaseModel):
+    """固定问题集的轻量质量汇总。"""
+
+    total_cases: int
+    passed_cases: int
+    average_recall_at_k: float
+    average_precision_at_k: float
+    results: list[RagQualityCaseResult]
+
+
 class ChatResponse(BaseModel):
-    """第 11 课开始返回 RAG citations。"""
+    """第 12 课返回 citations，并在 session_state 暴露质量摘要。"""
 
     session_id: str
     answer: str

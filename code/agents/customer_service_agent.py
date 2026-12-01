@@ -1,6 +1,6 @@
-"""第 11 课 citations Agent。
+"""第 12 课低置信兜底 Agent。
 
-本课沿用第 10 课向量检索，但把命中结果转成 citations，避免让模型自己编出处。
+这一课在 citations 前加一层质量判断：命中分数不够时，不返回引用，也不硬答。
 """
 
 from __future__ import annotations
@@ -10,17 +10,18 @@ from course_runtime.course_logging import log_course_event, observe_chat
 import httpx
 
 from api.schemas import ChatRequest, ChatResponse, Citation, Intent, KnowledgeHit
-from config.settings import SCORE_THRESHOLD, TOP_K
+from config.settings import LOW_CONFIDENCE_THRESHOLD, RETRIEVAL_SCORE_THRESHOLD, TOP_K, load_course_env
 from cost.observer import build_cost_summary
 from embeddings.client import EmbeddingClient, read_embedding_model_name
 from models.llm_client import call_chat_model
-from rag.vector_store import retrieve_by_vector
+from rag.quality import is_low_confidence, run_rag_quality_check
+from rag.retrieval import retrieve_knowledge
 
 
 def build_citations(hits: list[KnowledgeHit]) -> list[Citation]:
-    """把真实命中的知识片段转换成响应里的 citations。"""
+    """把可靠命中转换成 citations。"""
 
-    # citations 必须来自真实命中片段，不能让模型自己编“出处”。
+    # 第 12 课继续要求 citations 只能来自可靠命中，不能由模型临场编。
     return [
         Citation(
             citation_id=f"C{index}",
@@ -35,32 +36,39 @@ def build_citations(hits: list[KnowledgeHit]) -> list[Citation]:
 
 
 def build_fallback_answer() -> str:
-    """没有可靠命中时生成固定兜底回答。"""
-
-    # 没有依据时直接承认，不为了回答好看而硬编规则。
-    return "我暂时没有在当前知识库里找到可靠依据，不能直接给出规则结论。"
-
-
-def build_general_chat_answer() -> str:
-    """普通客服寒暄不需要 RAG 依据，也不应该被知识命中卡住。"""
+    """低置信或无可靠依据时生成固定兜底回答。"""
 
     return (
-        "你好，我是小哲电商公司的客服 Agent。你可以直接描述商品、活动、发货、物流、发票或售后问题；"
-        "涉及具体规则时，我会优先依据当前知识库回答，找不到可靠依据时不会编造。"
+        "我现在没有找到足够可靠的小哲电商规则依据，不能直接给出结论。"
+        "请你补充订单状态、商品名称或活动页面信息；如果问题涉及售后争议，我会建议转人工继续核验。"
     )
 
 
-def render_cited_rag_messages(request: ChatRequest, intent: Intent, hits: list[KnowledgeHit]) -> list[dict[str, str]]:
-    """把带 citations 的检索命中渲染成模型输入。"""
-    context = "\n\n".join(f"[{hit.chunk.chunk_id} | score={hit.score}]\n{hit.chunk.text}" for hit in hits)
+def build_general_chat_answer() -> str:
+    """普通客服寒暄不需要触发低置信兜底。"""
+
+    return (
+        "你好，我是小哲电商公司的客服 Agent。你可以直接描述商品、活动、发货、物流、发票或售后问题；"
+        "涉及具体规则时，我会优先依据当前知识库回答，证据不足时会提示你补充信息。"
+    )
+
+
+def render_quality_checked_rag_messages(
+    request: ChatRequest,
+    intent: Intent,
+    reliable_hits: list[KnowledgeHit],
+    low_confidence: bool,
+) -> list[dict[str, str]]:
+    """把质量检查后的 RAG 证据渲染成模型输入。"""
+    context = "\n\n".join(f"[{hit.chunk.chunk_id} | score={hit.score}]\n{hit.chunk.text}" for hit in reliable_hits)
     if not context:
-        context = "当前问题没有达到向量检索阈值。回答时要承认没有可靠依据。"
+        context = "当前问题没有足够高置信命中。回答时要承认缺少可靠依据。"
     return [
         {
             "role": "system",
             "content": (
-                "你是小哲电商公司的客服 Agent。当前回答只能依据本轮向量检索命中的知识片段。"
-                "citations 由后端根据真实命中生成，不能由模型编造。"
+                "你是小哲电商公司的客服 Agent。只能依据高置信 RAG 命中回答；"
+                "低置信时要拒绝编造，并引导补充信息或转人工。"
             ),
         },
         {
@@ -68,15 +76,16 @@ def render_cited_rag_messages(request: ChatRequest, intent: Intent, hits: list[K
             "content": (
                 f"用户原话：{request.user_message}\n"
                 f"粗意图：{intent}\n"
+                f"低置信：{low_confidence}\n"
                 f"当前用户：{request.runtime_user_id}，会员等级：{request.runtime_member_level or '未提供'}\n"
-                f"命中知识：\n{context}"
+                f"高置信命中知识：\n{context}"
             ),
         },
     ]
 
 
 def render_general_chat_messages(request: ChatRequest, intent: Intent) -> list[dict[str, str]]:
-    """记录普通客服回答的输入边界，便于成本观察和运行调试。"""
+    """记录普通客服回答的输入边界，避免把寒暄误当作低置信 RAG。"""
 
     return [
         {
@@ -95,12 +104,12 @@ def render_general_chat_messages(request: ChatRequest, intent: Intent) -> list[d
 
 
 def classify_intent(user_message: str, hits: list[KnowledgeHit]) -> Intent:
-    """沿用已有意图字段，不因为新增 citations 就改掉旧接口约定。"""
+    """按用户文本和可靠命中推断当前粗意图。"""
 
     message = user_message.strip().lower()
     if any(word in message for word in ["投诉", "举报", "赔偿", "曝光", "315"]):
         return "complaint"
-    if any(word in message for word in ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题"]):
+    if any(word in message for word in ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题", "无理由"]):
         return "refund_request"
     if any(word in message for word in ["物流", "快递", "发货", "到哪", "运单"]):
         return "order_query"
@@ -111,13 +120,12 @@ def classify_intent(user_message: str, hits: list[KnowledgeHit]) -> Intent:
     if any(word in message for word in ["你好", "您好", "在吗", "谢谢", "辛苦", "你是谁", "能做什么"]):
         return "general_chat"
     if hits:
-        # 如果知识命中了但文本意图不明显，先落到产品/知识咨询，等真实路由需求出现后再细分。
         return "product_consult"
     return "unknown"
 
 
-class Lesson11Agent:
-    """返回 citations 的 RAG Agent。"""
+class Lesson12Agent:
+    """RAG 质量评测与低置信兜底版 Agent。"""
 
     def __init__(
         self,
@@ -130,7 +138,6 @@ class Lesson11Agent:
     ) -> None:
         """保存 embedding 客户端，并初始化最小会话状态。"""
 
-        # 仍然保留最小会话状态，便于调试后台观察同一会话的请求次数。
         self._message_count_by_session: dict[str, int] = {}
         self._embedding_client = embedding_client
         self._chat_http_client = chat_http_client
@@ -140,22 +147,24 @@ class Lesson11Agent:
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """执行一次向量检索，并把命中知识转成 citations。"""
+        """执行一次带低置信判断的 RAG 问答。"""
 
+        load_course_env()
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
         )
         message_count = self._message_count_by_session[request.session_id]
-
-        # 这一版核心链路：沿用第 10 课向量命中 -> citations -> 带依据回答。
-        hits = retrieve_by_vector(request.user_message, embedding_client=self._embedding_client)
-        log_course_event("VECTOR_RETRIEVED", "向量检索完成", teaching=True, hit_count=len(hits), scores={hit.chunk.chunk_id: hit.score for hit in hits})
-        citations = build_citations(hits)
-        log_course_event("CITATIONS_BUILT", "引用证据生成完成", teaching=True, citation_count=len(citations), citation_ids=[item.citation_id for item in citations])
-        intent = classify_intent(request.user_message, hits)
+        raw_hits = retrieve_knowledge(request.user_message, embedding_client=self._embedding_client)
+        log_course_event("RAG_RETRIEVED", "候选知识检索完成", teaching=True, hit_count=len(raw_hits), scores={hit.chunk.chunk_id: hit.score for hit in raw_hits})
+        low_confidence = is_low_confidence(raw_hits)
+        log_course_event("CONFIDENCE_DECIDED", "RAG置信度判断完成", teaching=True, low_confidence=low_confidence, threshold=LOW_CONFIDENCE_THRESHOLD, top_score=raw_hits[0].score if raw_hits else 0.0)
+        reliable_hits = [] if low_confidence else raw_hits
+        citations = build_citations(reliable_hits)
+        log_course_event("CITATIONS_BUILT", "可靠引用生成完成", citation_count=len(citations), chunk_ids=[hit.chunk.chunk_id for hit in reliable_hits])
+        intent = classify_intent(request.user_message, reliable_hits)
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent)
-        if hits:
-            messages = render_cited_rag_messages(request, intent, hits)
+        if reliable_hits:
+            messages = render_quality_checked_rag_messages(request, intent, reliable_hits, low_confidence)
             answer = call_chat_model(
                 messages,
                 http_client=self._chat_http_client,
@@ -163,23 +172,26 @@ class Lesson11Agent:
                 base_url=self._chat_base_url,
                 model=self._chat_model_name,
             )
-            answer_path = "answer_with_citations"
+            low_confidence_action = "answer_with_citations"
         elif intent == "general_chat":
             messages = render_general_chat_messages(request, intent)
             answer = build_general_chat_answer()
-            answer_path = "general_chat_without_citations"
+            low_confidence_action = "general_chat_without_citations"
         else:
-            messages = render_cited_rag_messages(request, intent, hits)
+            messages = render_quality_checked_rag_messages(request, intent, reliable_hits, low_confidence)
             answer = build_fallback_answer()
-            answer_path = "no_reliable_knowledge_fallback"
+            low_confidence_action = "clarify_or_handoff"
+        confidence_level = "not_applicable" if intent == "general_chat" else ("low" if low_confidence else "high")
         cost_summary = build_cost_summary(messages, answer)
+        top_score = raw_hits[0].score if raw_hits else 0.0
+        quality_summary = run_rag_quality_check(embedding_client=self._embedding_client)
         reasoning_summary = [
-            "后端接收 ChatRequest，并对用户问题执行知识检索。",
-            f"本次返回 {len(hits)} 个知识命中，并转成 citations。",
-            "普通寒暄可以不依赖 citations；业务规则结论仍然必须有可靠知识依据。",
+            "后端先执行 RAG 检索，再根据最高分判断本轮是否低置信。",
+            f"本轮最高分为 {top_score}，低置信阈值为 {LOW_CONFIDENCE_THRESHOLD}。",
+            "低置信时不返回 citations，不硬编答案；固定问题集用于检查基础召回质量。",
         ]
         session_state = {
-            "agent_version": "lesson-11-rag-citations",
+            "agent_version": "lesson-12-rag-quality-fallback",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -189,23 +201,31 @@ class Lesson11Agent:
                 "page_context": request.runtime_context or {},
             },
             "rag": {
-                # RAG 运行状态要进 session_state，排查“为什么引用错了”才有入口。
-                "mode": "vector_retrieval",
-                "query": request.user_message,
+                "mode": "quality_checked_vector_retrieval",
                 "embedding_model": read_embedding_model_name(),
                 "top_k": TOP_K,
-                "score_threshold": SCORE_THRESHOLD,
-                "retrieved_count": len(hits),
+                "score_threshold": RETRIEVAL_SCORE_THRESHOLD,
+                "low_confidence_threshold": LOW_CONFIDENCE_THRESHOLD,
+                "raw_retrieved_count": len(raw_hits),
+                "retrieved_count": len(reliable_hits),
                 "citation_count": len(citations),
-                "answer_path": answer_path,
-                "matched_chunk_ids": [hit.chunk.chunk_id for hit in hits],
-                "scores": {hit.chunk.chunk_id: hit.score for hit in hits},
+                "confidence_level": confidence_level,
+                "top_score": top_score,
+                "matched_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
+                "low_confidence_action": low_confidence_action,
             },
             "cost_observation": {
                 "prompt_tokens": cost_summary.prompt_tokens,
                 "context_chars": cost_summary.context_chars,
             },
-            "next_gap": "有引用不代表引用一定命对，接下来还要处理召回质量和低置信兜底。",
+            "rag_quality": {
+                # 这是本课固定问题集的轻量检查结果，不是后面完整 Eval 平台。
+                "case_count": quality_summary.total_cases,
+                "passed_cases": quality_summary.passed_cases,
+                "average_recall_at_k": quality_summary.average_recall_at_k,
+                "average_precision_at_k": quality_summary.average_precision_at_k,
+            },
+            "next_gap": "基础 RAG 已经能找依据、给引用和低置信兜底，但命中还不等于命准；下一幕要继续提升召回和排序质量。",
         }
 
         return ChatResponse(

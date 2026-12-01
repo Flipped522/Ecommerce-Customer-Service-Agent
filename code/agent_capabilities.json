@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-11-rag-citations",
-    "number": 11,
-    "title": "老板终于看到回答来源｜RAG Citations",
-    "summary": "当前版本让 RAG 命中片段以 citations 返回，调试后台可以展示知识来源和依据片段。"
+    "id": "lesson-12-rag-quality-fallback",
+    "number": 12,
+    "title": "命中了不代表命对了，找不到依据也不能硬编｜RAG 质量评测与低置信兜底",
+    "summary": "当前版本在 citations 基础上增加固定问题集质量检查和低置信兜底，不让 Agent 硬编规则结论。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-11-rag-citations"
+    "version": "lesson-12-rag-quality-fallback"
   },
   "endpoints": {
     "health": true,
@@ -23,8 +23,11 @@
     "reasoning_summary": true,
     "reasoning_content": false,
     "structured_intent": true,
+    "basic_rag": true,
+    "document_chunking": true,
     "vector_retrieval": true,
     "rag_citations": true,
+    "rag_quality_check": true,
     "tool_calls": false,
     "workflow": false,
     "human_approval": false,
@@ -35,13 +38,13 @@
     "cost_summary": true
   },
   "disabled_reasons": {
-    "reasoning_content": "当前版本展示公开 citations，不展示模型 reasoning_content。",
+    "reasoning_content": "当前版本展示公开 citations 和 RAG 质量摘要，不展示模型 reasoning_content。",
     "tool_calls": "业务工具还没有接入。",
     "workflow": "售后工作流还没有接入。",
     "human_approval": "HITL 人工确认还没有接入。",
     "memory": "多轮记忆还没有接入。",
     "hooks": "Hooks 治理还没有接入。",
     "trace": "Trace 公开轨迹还没有接入。",
-    "evaluation": "Evaluation 回归评测还没有接入。"
+    "evaluation": "本课只有固定问题集轻量质量检查，还没有进入完整 Evaluation 平台。"
   }
 }

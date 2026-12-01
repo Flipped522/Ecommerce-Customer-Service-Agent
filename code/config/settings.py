@@ -1,4 +1,4 @@
-"""第 11 课运行配置。"""
+"""第 12 课运行配置。"""
 
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
 DEFAULT_INPUT_CNY_PER_1K = 0.001
 DEFAULT_OUTPUT_CNY_PER_1K = 0.002
-# 第 10 课开始做向量召回，chunk 要尽量保留一条规则的条件、结论和例外口径。
-# 这不是 embedding 模型的固定要求，换知识库或模型后要重新验证检索颗粒度。
+QUALITY_CASES_PATH = BASE_DIR / "rag_quality_cases.json"
 CHUNK_SIZE = 420
 CHUNK_OVERLAP = 80
 TOP_K = 2
-# 这个阈值来自本课正例、负例和边界样本的分数分布：先挡掉明显无关片段，
-# 再交给 top_k 收窄上下文。换模型或知识库后要重新校准，不能把 0.30 当通用标准。
-SCORE_THRESHOLD = 0.30
+RETRIEVAL_SCORE_THRESHOLD = 0.2
+# 低置信线看的是最高分命中是否足以支撑回答，不是候选 chunk 的入场线。
+# 它来自本课固定问题集的正例、反例和边界样本分布；换模型或知识库后要重跑校准。
+LOW_CONFIDENCE_THRESHOLD = 0.68
 
 
 def load_agent_capabilities() -> dict[str, Any]:

@@ -9,13 +9,13 @@ from typing import Any, Callable
 
 from fastapi import APIRouter
 
-from agents.customer_service_agent import Lesson11Agent
+from agents.customer_service_agent import Lesson12Agent
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
-def create_router(agent_provider: Callable[[], Lesson11Agent]) -> APIRouter:
-    """创建第 11 课路由，并通过 provider 获取当前 Agent。"""
+def create_router(agent_provider: Callable[[], Lesson12Agent]) -> APIRouter:
+    """创建第 12 课路由，并通过 provider 获取当前 Agent。"""
 
     router = APIRouter()
 
@@ -23,7 +23,7 @@ def create_router(agent_provider: Callable[[], Lesson11Agent]) -> APIRouter:
     def health() -> dict[str, str]:
         """返回轻量健康检查。"""
 
-        return {"status": "ok", "lesson": "11"}
+        return {"status": "ok", "lesson": "12"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
