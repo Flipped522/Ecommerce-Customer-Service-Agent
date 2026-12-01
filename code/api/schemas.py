@@ -1,6 +1,6 @@
-"""第 12 课数据结构。
+"""第 13 课数据结构。
 
-这一课保留 citations，并新增 RAG 质量检查结果。
+本课新增 `QueryRewrite`，把“用户原话”和“检索用问题”分开。
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ Intent = Literal[
     "complaint",
     "unknown",
 ]
+KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping"]
+KnowledgeStatus = Literal["current", "expired", "reference"]
 
 
 class ChatRequest(BaseModel):
@@ -36,46 +38,25 @@ class ChatRequest(BaseModel):
     runtime_context: dict[str, Any] | None = None
 
 
-class SourceDocument(BaseModel):
-    """知识库中的一篇 Markdown 原文。"""
-
-    source_path: str
-    title: str
-    metadata: dict[str, Any]
-    body: str
-
-
-class KnowledgeSection(BaseModel):
-    """按 Markdown 标题解析出来的业务章节。"""
-
-    source_path: str
-    document_title: str
-    section_index: int
-    section: str
-    chunk_id: str | None = None
-    keywords: list[str] = Field(default_factory=list)
-    effective_status: str = "active"
-    text: str
-    metadata: dict[str, Any]
-
-
 class KnowledgeChunk(BaseModel):
-    """用于 embedding 和向量召回的知识片段。"""
+    """从 knowledge_chunks.json 读取的可检索知识片段。"""
 
     chunk_id: str
     title: str
     source_path: str
     section: str
+    topic: KnowledgeTopic
+    status: KnowledgeStatus
     keywords: list[str]
-    effective_status: str = "active"
     text: str
 
 
 class KnowledgeHit(BaseModel):
-    """向量检索命中的知识片段和相似度分数。"""
+    """一次向量检索命中的知识片段和相似度分数。"""
 
     chunk: KnowledgeChunk
     score: float = Field(ge=0, le=1)
+    matched_keywords: list[str] = Field(default_factory=list)
 
 
 class VectorRecord(BaseModel):
@@ -85,8 +66,18 @@ class VectorRecord(BaseModel):
     embedding: list[float]
 
 
+class QueryRewrite(BaseModel):
+    """检索改写结果，保留原话和改写后的查询。"""
+
+    original_query: str
+    rewritten_query: str
+    applied: bool
+    added_terms: list[str]
+    reason: str
+
+
 class Citation(BaseModel):
-    """调试后台、评测和排错使用的引用证据。"""
+    """返回给调试后台的引用证据。"""
 
     citation_id: str
     source_title: str
@@ -96,57 +87,12 @@ class Citation(BaseModel):
     snippet: str
 
 
-class CostSummary(BaseModel):
-    """一次回答的成本趋势摘要。"""
-
-    prompt_tokens: int
-    answer_tokens: int
-    total_tokens: int
-    estimated_input_cost_cny: float
-    estimated_output_cost_cny: float
-    estimated_total_cost_cny: float
-    context_chars: int
-    pricing_note: str
-
-
-class RagQualityCase(BaseModel):
-    """固定问题集里的一条 RAG 质量用例。"""
-
-    case_id: str
-    question: str
-    expected_chunk_ids: list[str]
-    must_fallback: bool = False
-
-
-class RagQualityCaseResult(BaseModel):
-    """一条质量用例的召回、精确率和兜底判断结果。"""
-
-    case_id: str
-    retrieved_chunk_ids: list[str]
-    expected_chunk_ids: list[str]
-    recall_at_k: float
-    precision_at_k: float
-    fallback: bool
-    passed: bool
-
-
-class RagQualitySummary(BaseModel):
-    """固定问题集的轻量质量汇总。"""
-
-    total_cases: int
-    passed_cases: int
-    average_recall_at_k: float
-    average_precision_at_k: float
-    results: list[RagQualityCaseResult]
-
-
 class ChatResponse(BaseModel):
-    """第 12 课返回 citations，并在 session_state 暴露质量摘要。"""
+    """第 13 课聊天响应。"""
 
     session_id: str
     answer: str
     intent: Intent
     citations: list[Citation]
-    cost_summary: CostSummary
     reasoning_summary: list[str]
     session_state: dict[str, Any]

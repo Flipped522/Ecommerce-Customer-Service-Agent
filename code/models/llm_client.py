@@ -1,4 +1,4 @@
-"""第 12 课聊天模型调用封装。"""
+"""第 13 课聊天模型调用封装。"""
 
 from __future__ import annotations
 
@@ -11,33 +11,26 @@ import httpx
 from config.settings import api_key_is_missing, load_course_env
 
 
-def call_chat_model(
-    messages: list[dict[str, str]],
-    *,
-    http_client: httpx.Client | None = None,
-    api_key: str | None = None,
-    base_url: str | None = None,
-    model: str | None = None,
-) -> str:
-    """调用 OpenAI 兼容聊天接口；缺少 Key 时返回课程可读提示。"""
+def call_chat_model(messages: list[dict[str, str]]) -> str:
+    """调用 OpenAI 兼容聊天接口；缺少 Key 时返回课程提示。"""
 
     load_course_env()
-    resolved_api_key = api_key or os.getenv("AGENT_OPENAI_API_KEY")
-    if api_key_is_missing(resolved_api_key):
-        return "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成质量检查、模型回答和 citations 兜底链路。"
+    if os.getenv("AGENT_COURSE_DISABLE_LLM") == "1":
+        return "课程测试已关闭真实模型调用。当前版本已经完成查询改写和 RAG 检索链路。"
+    api_key = os.getenv("AGENT_OPENAI_API_KEY")
+    if api_key_is_missing(api_key):
+        return "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成查询改写和 RAG 检索链路。"
 
-    resolved_base_url = (base_url or os.getenv("AGENT_OPENAI_BASE_URL", "https://api.siliconflow.cn/v1")).rstrip("/")
-    resolved_model = model or os.getenv("AGENT_OPENAI_MODEL", "Qwen/Qwen3-8B")
-    request_kwargs = {
-        "headers": {"Authorization": f"Bearer {resolved_api_key}", "Content-Type": "application/json"},
-        "json": {"model": resolved_model, "messages": messages},
-    }
-    log_model_input(model=resolved_model, messages=request_kwargs["json"]["messages"], prompt_source=__file__)
-    if http_client is not None:
-        response = http_client.post(f"{resolved_base_url}/chat/completions", **request_kwargs)
-    else:
-        response = httpx.post(f"{resolved_base_url}/chat/completions", **request_kwargs, timeout=30)
+    base_url = os.getenv("AGENT_OPENAI_BASE_URL", "https://api.siliconflow.cn/v1").rstrip("/")
+    model = os.getenv("AGENT_OPENAI_MODEL", "Qwen/Qwen3-8B")
+    log_model_input(model=model, messages=messages, prompt_source=__file__)
+    response = httpx.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={"model": model, "messages": messages},
+        timeout=30,
+    )
     response.raise_for_status()
     payload = response.json()
-    log_model_output(model=resolved_model, content=payload["choices"][0]["message"]["content"])
+    log_model_output(model=model, content=payload["choices"][0]["message"]["content"])
     return payload["choices"][0]["message"]["content"]

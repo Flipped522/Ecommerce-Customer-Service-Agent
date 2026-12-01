@@ -1,4 +1,4 @@
-"""第 12 课运行配置。"""
+"""第 13 课运行配置。"""
 
 from __future__ import annotations
 
@@ -10,21 +10,26 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 CAPABILITIES_PATH = BASE_DIR / "agent_capabilities.json"
-KNOWLEDGE_DIR = BASE_DIR / "knowledge"
+KNOWLEDGE_PATH = BASE_DIR / "knowledge_chunks.json"
 DEFAULT_COURSE_ENV_PATH = BASE_DIR.parent / "course.env"
 PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY"}
 DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
-DEFAULT_INPUT_CNY_PER_1K = 0.001
-DEFAULT_OUTPUT_CNY_PER_1K = 0.002
-QUALITY_CASES_PATH = BASE_DIR / "rag_quality_cases.json"
-CHUNK_SIZE = 420
-CHUNK_OVERLAP = 80
 TOP_K = 2
 RETRIEVAL_SCORE_THRESHOLD = 0.2
-# 低置信线看的是最高分命中是否足以支撑回答，不是候选 chunk 的入场线。
-# 它来自本课固定问题集的正例、反例和边界样本分布；换模型或知识库后要重跑校准。
-LOW_CONFIDENCE_THRESHOLD = 0.68
+# 查询改写后仍按向量分数判断回答置信度；0.5 能挡住知识库外问题的弱相关命中。
+LOW_CONFIDENCE_THRESHOLD = 0.5
+NORMALIZATION_RULES: list[tuple[str, str, str]] = [
+    ("那个", "", "去掉缺少上下文的指代词“那个”"),
+    ("这个", "", "去掉缺少上下文的指代词“这个”"),
+    ("那款", "", "去掉缺少上下文的指代词“那款”"),
+    ("这款", "", "去掉缺少上下文的指代词“这款”"),
+    ("耳麦", "耳机", "把用户口语“耳麦”对齐为知识库常用词“耳机”"),
+    ("叠券", "叠加 优惠券", "把用户口语“叠券”展开为“叠加 优惠券”"),
+    ("会员券", "优惠券", "把“会员券”归一到知识库里的“优惠券”"),
+    ("能叠吗", "能否 叠加 优惠券", "把省略问法“能叠吗”展开为优惠叠加问题"),
+    ("促销", "活动", "把“促销”归一到活动规则用词"),
+]
 
 
 def load_agent_capabilities() -> dict[str, Any]:

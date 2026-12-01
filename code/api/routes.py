@@ -1,6 +1,6 @@
 """FastAPI 路由层。
 
-向量检索的复杂度在 Agent 和 RAG 层，HTTP 层继续保持稳定入口。
+查询改写发生在 Agent 内部，HTTP 入口仍然保持 `/chat` 不变。
 """
 
 from __future__ import annotations
@@ -9,13 +9,13 @@ from typing import Any, Callable
 
 from fastapi import APIRouter
 
-from agents.customer_service_agent import Lesson12Agent
+from agents.customer_service_agent import Lesson13Agent
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
-def create_router(agent_provider: Callable[[], Lesson12Agent]) -> APIRouter:
-    """创建第 12 课路由，并通过 provider 获取当前 Agent。"""
+def create_router(agent_provider: Callable[[], Lesson13Agent]) -> APIRouter:
+    """创建第 13 课路由。"""
 
     router = APIRouter()
 
@@ -23,7 +23,7 @@ def create_router(agent_provider: Callable[[], Lesson12Agent]) -> APIRouter:
     def health() -> dict[str, str]:
         """返回轻量健康检查。"""
 
-        return {"status": "ok", "lesson": "12"}
+        return {"status": "ok", "lesson": "13"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
@@ -33,7 +33,7 @@ def create_router(agent_provider: Callable[[], Lesson12Agent]) -> APIRouter:
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """把聊天请求交给 Agent 编排层处理。"""
+        """把聊天请求交给 Agent 编排层。"""
 
         return agent_provider().chat(request)
 

@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 12 版。Agent 在生成引用前检查检索证据的置信度，证据不足时提示补充信息或建议转人工。每轮聊天还会返回固定问题集的 RAG 质量摘要。
+当前为第 13 版。Agent 保留用户原话，并为知识库检索生成改写后的查询。调试后台可以对照原话的首条命中和改写后的引用。
 
 ## 版本演进
 
@@ -108,6 +108,12 @@ if hits:
 - **回答门槛**　没有候选或最高分低于 `0.68` 时，清空用于回答的片段及引用。普通寒暄可走固定问候，其余证据不足的问题请用户补充信息，涉及售后争议时建议转人工。
 - **固定用例**　用金卡优惠和八天退货核对预期片段，用机票酒店问题核对兜底。每轮重新计算并返回摘要，聊天输入本身的检索状态在 `session_state.rag`。
 
+### 第 13 版 · 查询改写
+
+- **归一化与补词**　将「那个耳机活动还能叠券吗？」中的口语转换为检索词，并按意图和已知会员信息补充活动及优惠条件。
+- **两次检索**　原话检索用于对照，改写后检索使用同一份知识向量。相似度达到 0.20 的候选取前两条，最高分达到 0.50 才使用检索结果回答。
+- **证据与引用**　通过检查的片段用于组装模型提示词和引用。证据不足时请用户补充信息，引用为空。本版的低置信判断按改写后的检索结果执行。
+
 ## 本地运行
 
 在项目根目录打开 PowerShell。课程参考环境为 Python 3.13。
@@ -123,7 +129,7 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"12"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"13"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -131,41 +137,29 @@ python code/main.py
 
 ## 验证聊天接口
 
-打开 API 文档，展开 **POST /chat → Try it out**，粘贴以下请求，再点 **Execute**。
+在 API 文档中展开 **POST /chat → Try it out**，提交示例请求。
 
 ```json
 {
-  "session_id": "demo-12",
+  "session_id": "demo-13",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
-  "user_message": "签收七天内，耳机包装配件都在，能无理由退货吗？"
+  "user_message": "那个耳机活动还能叠券吗？"
 }
 ```
 
-模型配置可用时，该请求应返回 HTTP `200`，意图为 `refund_request`。
-
-- `answer` 是客服回复。证据通过置信门槛时，核对回复是否反映引用里的退货条件。证据不足时，观察客服是否引导补充信息。
-- `session_state.rag.mode` 应为 `quality_checked_vector_retrieval`。对照 `raw_retrieved_count` 和 `retrieved_count` 查看候选及保留数量，再用 `top_score`、`confidence_level` 和 `low_confidence_action` 确认本轮走的分支。
-- `session_state.rag_quality` 对应调试后台的「RAG 质量检查」，包含固定用例总数、通过数、平均 Recall@K 和平均 Precision@K。
-- `citations` 记录本轮通过质量判断后保留的片段。查看 `source_path`、`chunk_id` 和 `snippet`，核对它们是否支持回复中的退货条件。
-- `cost_summary` 记录输入、输出和总 Token 的本地估算，以及输入消息字符数。
-
-在调试后台也可以直接查看成本摘要。可用 `AGENT_COURSE_INPUT_CNY_PER_1K` 和 `AGENT_COURSE_OUTPUT_CNY_PER_1K` 分别设置每千输入和输出 Token 的估算单价，单位为人民币。
+- 在 `session_state.rag.rewrite` 下查看原话、改写结果、补词和原因。
+- 对照 `session_state.rag.raw_top_chunk_id`（初始 Top）与 `session_state.rag.matched_chunk_ids`。两次检索也可能命中同一条资料。
+- `citations[].snippet` 是改写后通过置信度检查的知识片段正文，`chunk_id` 可用于定位原始切片。
 
 ## 代码结构
 
 | 文件 | 职责 |
 | --- | --- |
-| `code/main.py` | 组装 FastAPI 应用，启动聊天服务。 |
-| `code/api/routes.py` | 注册 `/chat`、`/health` 和 `/capabilities`。 |
-| `code/api/schemas.py` | 定义聊天接口、知识片段、向量命中、引用、成本摘要和 RAG 质量检查的数据结构。 |
-| `code/agents/customer_service_agent.py` | 编排候选检索、置信度判断、意图识别、引用生成、回答分支和质量摘要。 |
-| `code/knowledge/` | 保存售后、商品、物流、订单、支付、发票、会员、活动和投诉规则。 |
-| `code/rag/knowledge_base.py` | 解析 Markdown 章节、构建切片并筛选检索候选。 |
-| `code/embeddings/client.py` | 调用 Embedding 接口并缓存文本向量。 |
-| `code/rag/retrieval.py` | 缓存知识向量，计算相似度并选取候选片段。 |
-| `code/rag/quality.py` | 判定低置信，运行固定用例并汇总指标。 |
-| `code/rag_quality_cases.json` | 保存固定问题、预期片段和兜底预期。 |
-| `code/models/llm_client.py` | 发送模型消息并提取回复正文。 |
-| `code/config/settings.py` | 读取模型配置、能力声明和知识路径，定义 Embedding 配置、切片参数、候选召回阈值和低置信阈值。 |
-| `code/cost/observer.py` | 估算 Token 和费用。 |
+| `code/main.py`、`code/api/routes.py` | 启动 FastAPI 并提供健康检查、能力声明和聊天接口。 |
+| `code/api/schemas.py` | 定义请求、响应、改写结果、知识片段和引用结构。 |
+| `code/agents/customer_service_agent.py` | 编排两次检索、查询改写、低置信兜底和回答。 |
+| `code/knowledge_chunks.json`、`code/rag/knowledge_base.py` | 保存并加载预先整理的知识片段。 |
+| `code/config/settings.py`、`code/rag/query_rewrite.py` | 配置归一化规则并生成检索查询。 |
+| `code/embeddings/client.py`、`code/rag/retrieval.py` | 获取并缓存向量，计算相似度和判断置信度。 |
+| `code/rag/prompting.py`、`code/models/llm_client.py` | 生成引用、组装提示词并调用聊天模型。 |

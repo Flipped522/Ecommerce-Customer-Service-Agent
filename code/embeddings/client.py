@@ -1,7 +1,4 @@
-"""OpenAI 兼容 embedding 客户端。
-
-这一层只负责“文本转向量”，不关心 RAG 怎么排序或怎么组织 Prompt。
-"""
+"""OpenAI 兼容 embedding 客户端。"""
 
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ from config.settings import DEFAULT_EMBEDDING_BASE_URL, DEFAULT_EMBEDDING_MODEL,
 
 
 class EmbeddingClient:
-    """调用硅基流动 OpenAI 兼容 embedding 接口，把文本交给商用模型向量化。"""
+    """调用 OpenAI 兼容 embedding 接口，把文本转换成向量。"""
 
     def __init__(
         self,
@@ -69,8 +66,7 @@ class EmbeddingClient:
         )
         response.raise_for_status()
         payload = response.json()
-        embedding = payload["data"][0]["embedding"]
-        vector = [float(value) for value in embedding]
+        vector = [float(value) for value in payload["data"][0]["embedding"]]
         log_embedding_summary(model=model, input_count=1, dimensions=len(vector))
         self._cache[cache_key] = vector
         return vector
@@ -99,10 +95,7 @@ class EmbeddingClient:
             )
             response.raise_for_status()
             payload = response.json()
-            data = sorted(
-                payload["data"],
-                key=lambda item: int(item.get("index", 0)),
-            )
+            data = sorted(payload["data"], key=lambda item: int(item.get("index", 0)))
             log_embedding_summary(
                 model=model, input_count=len(missing_texts), dimensions=len(data[0]["embedding"]) if data else 0
             )
