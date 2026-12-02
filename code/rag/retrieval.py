@@ -1,4 +1,4 @@
-"""第 13 课向量检索和低置信判断。"""
+"""第 14 课向量候选召回和低置信判断。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import math
 import weakref
 
 from api.schemas import KnowledgeChunk, KnowledgeHit, VectorRecord
-from config.settings import LOW_CONFIDENCE_THRESHOLD, RETRIEVAL_SCORE_THRESHOLD, TOP_K
+from config.settings import CANDIDATE_K, LOW_CONFIDENCE_THRESHOLD, RETRIEVAL_SCORE_THRESHOLD
 from embeddings.client import DEFAULT_EMBEDDING_CLIENT, EmbeddingClient, embed_text, embed_texts
 from rag.knowledge_base import load_knowledge_chunks
 
@@ -52,26 +52,40 @@ def get_vector_store(embedding_client: EmbeddingClient | None = None) -> list[Ve
 
     client = embedding_client or DEFAULT_EMBEDDING_CLIENT
     if client not in _VECTOR_STORE_CACHE:
-        # 查询改写只改变 query，知识 chunk 向量仍然应该复用同一份进程内缓存。
+        # Reranker 只重排候选；初召回仍复用同一份向量库缓存。
         _VECTOR_STORE_CACHE[client] = build_vector_store(embedding_client=client)
     return _VECTOR_STORE_CACHE[client]
 
 
-def retrieve_knowledge(
+def retrieve_candidates(
     query: str,
-    top_k: int = TOP_K,
+    top_k: int = CANDIDATE_K,
     threshold: float = RETRIEVAL_SCORE_THRESHOLD,
     embedding_client: EmbeddingClient | None = None,
 ) -> list[KnowledgeHit]:
-    """向量化查询文本，并按相似度召回 top_k 知识片段。"""
+    """向量化查询文本，召回进入 reranker 的候选集。"""
 
     query_embedding = embed_text(query, embedding_client)
     hits: list[KnowledgeHit] = []
     for record in get_vector_store(embedding_client=embedding_client):
-        score = cosine_similarity(query_embedding, record.embedding)
-        if score >= threshold:
-            hits.append(KnowledgeHit(chunk=record.chunk, score=round(score, 3)))
-    return sorted(hits, key=lambda hit: hit.score, reverse=True)[:top_k]
+        vector_score = cosine_similarity(query_embedding, record.embedding)
+        if vector_score < threshold:
+            continue
+        rounded = round(max(0.0, min(1.0, vector_score)), 3)
+        hits.append(KnowledgeHit(chunk=record.chunk, score=rounded, vector_score=rounded))
+    return sorted(hits, key=lambda hit: hit.vector_score, reverse=True)[:top_k]
+
+
+def merge_candidates(*candidate_groups: list[KnowledgeHit]) -> list[KnowledgeHit]:
+    """合并原始查询和改写查询召回的候选片段。"""
+
+    merged: dict[str, KnowledgeHit] = {}
+    for group in candidate_groups:
+        for hit in group:
+            current = merged.get(hit.chunk.chunk_id)
+            if current is None or hit.vector_score > current.vector_score:
+                merged[hit.chunk.chunk_id] = hit
+    return sorted(merged.values(), key=lambda hit: hit.vector_score, reverse=True)[:CANDIDATE_K]
 
 
 def is_low_confidence(hits: list[KnowledgeHit]) -> bool:

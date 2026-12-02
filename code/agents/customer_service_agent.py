@@ -1,19 +1,17 @@
-"""第 13 课查询改写版 Agent。
-
-Agent 保留用户原话，同时生成 rewritten_query 专门服务检索。
-"""
+"""第 14 课 Reranker 重排版 Agent。"""
 
 from __future__ import annotations
 
 from course_runtime.course_logging import log_course_event, observe_chat
 
 from api.schemas import ChatRequest, ChatResponse, Intent
-from config.settings import LOW_CONFIDENCE_THRESHOLD, RETRIEVAL_SCORE_THRESHOLD, TOP_K
+from config.settings import CANDIDATE_K, FINAL_TOP_K, RETRIEVAL_SCORE_THRESHOLD
 from embeddings.client import EmbeddingClient, read_embedding_model_name
 from models.llm_client import call_chat_model
 from rag.prompting import build_citations, render_rag_messages
 from rag.query_rewrite import normalize_query, rewrite_retrieval_query
-from rag.retrieval import is_low_confidence, retrieve_knowledge
+from rag.reranker import rerank_candidates
+from rag.retrieval import is_low_confidence, merge_candidates, retrieve_candidates
 
 
 def classify_intent(user_message: str) -> Intent:
@@ -33,8 +31,8 @@ def classify_intent(user_message: str) -> Intent:
     return "unknown"
 
 
-class Lesson13Agent:
-    """查询改写版 Agent。"""
+class Lesson14Agent:
+    """Reranker 重排版 Agent。"""
 
     def __init__(self, *, embedding_client: EmbeddingClient | None = None) -> None:
         """初始化最小会话状态。"""
@@ -44,7 +42,7 @@ class Lesson13Agent:
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """执行一次先改写再检索的 RAG 问答。"""
+        """执行一次召回候选后再重排的 RAG 问答。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
@@ -52,31 +50,32 @@ class Lesson13Agent:
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent)
-        raw_hits = retrieve_knowledge(request.user_message, embedding_client=self._embedding_client)
-        log_course_event("RAG_ORIGINAL_RETRIEVED", "原始问题检索完成", hit_count=len(raw_hits), top_chunk_id=raw_hits[0].chunk.chunk_id if raw_hits else None)
         rewrite = rewrite_retrieval_query(request, intent)
-        log_course_event("QUERY_REWRITTEN", "检索问题改写完成", teaching=True, applied=rewrite.applied, original_query=rewrite.original_query, rewritten_query=rewrite.rewritten_query)
-        rewritten_hits = retrieve_knowledge(rewrite.rewritten_query, embedding_client=self._embedding_client)
-        log_course_event("RAG_REWRITTEN_RETRIEVED", "改写问题检索完成", teaching=True, hit_count=len(rewritten_hits), top_chunk_id=rewritten_hits[0].chunk.chunk_id if rewritten_hits else None)
-        low_confidence = is_low_confidence(rewritten_hits)
-        log_course_event("CONFIDENCE_DECIDED", "RAG置信度判断完成", low_confidence=low_confidence, threshold=LOW_CONFIDENCE_THRESHOLD, top_score=rewritten_hits[0].score if rewritten_hits else 0.0)
-        reliable_hits = [] if low_confidence else rewritten_hits
+        log_course_event("QUERY_REWRITTEN", "检索问题改写完成", teaching=True, applied=rewrite.applied, rewritten_query=rewrite.rewritten_query)
+        original_candidates = retrieve_candidates(request.user_message, embedding_client=self._embedding_client)
+        rewritten_candidates = retrieve_candidates(rewrite.rewritten_query, embedding_client=self._embedding_client)
+        candidates = merge_candidates(original_candidates, rewritten_candidates)
+        log_course_event("RAG_CANDIDATES_MERGED", "多路候选合并完成", candidate_count=len(candidates), chunk_ids=[hit.chunk.chunk_id for hit in candidates])
+        rerank_outcome = rerank_candidates(rewrite.rewritten_query, candidates)
+        log_course_event("RERANK_COMPLETED", "候选重排完成", teaching=True, mode=rerank_outcome.mode, candidate_count=len(candidates), scores=[hit.score for hit in rerank_outcome.hits])
+        reranked = rerank_outcome.hits
+        low_confidence = is_low_confidence(reranked)
+        log_course_event("CONFIDENCE_DECIDED", "重排结果置信度判断完成", low_confidence=low_confidence, top_score=reranked[0].score if reranked else 0.0)
+        reliable_hits = [] if low_confidence else reranked[:FINAL_TOP_K]
         citations = build_citations(reliable_hits)
-        log_course_event("CITATIONS_BUILT", "可靠引用生成完成", citation_count=len(citations))
+        log_course_event("CITATIONS_BUILT", "最终引用生成完成", citation_count=len(citations))
         if reliable_hits:
-            messages = render_rag_messages(request, rewrite, reliable_hits)
-            answer = call_chat_model(messages)
+            answer = call_chat_model(render_rag_messages(request, rewrite, reliable_hits))
         else:
             answer = "我现在没有找到足够可靠的小哲电商规则依据，不能直接给出结论。请补充商品、活动页或售后条件后再核验。"
 
-        top_score = rewritten_hits[0].score if rewritten_hits else 0.0
         reasoning_summary = [
-            "后端先保留用户原话，再为检索单独生成 rewritten_query。",
-            f"原始问题 top 命中是 {raw_hits[0].chunk.chunk_id if raw_hits else 'none'}，改写后 top 命中是 {rewritten_hits[0].chunk.chunk_id if rewritten_hits else 'none'}。",
-            "第 13 课只改变检索问题，不改变用户原话，也不接入业务工具。",
+            f"后端先召回候选片段，再用 {rerank_outcome.mode} reranker 重新排序。",
+            f"初步召回第一名是 {original_candidates[0].chunk.chunk_id if original_candidates else 'none'}，重排后第一名是 {reranked[0].chunk.chunk_id if reranked else 'none'}。",
+            "第 14 课只重排知识片段，不接入业务工具，也不把重排过程包装成完整 Eval 平台。",
         ]
         session_state = {
-            "agent_version": "lesson-13-query-rewrite",
+            "agent_version": "lesson-14-reranker",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -86,21 +85,28 @@ class Lesson13Agent:
                 "page_context": request.runtime_context or {},
             },
             "rag": {
-                "mode": "query_rewrite_vector_retrieval",
+                "mode": "query_rewrite_with_reranker",
                 "embedding_model": read_embedding_model_name(),
-                "top_k": TOP_K,
                 "score_threshold": RETRIEVAL_SCORE_THRESHOLD,
-                "low_confidence_threshold": LOW_CONFIDENCE_THRESHOLD,
+                "rerank_mode": rerank_outcome.mode,
+                "rerank_model": rerank_outcome.model,
+                "rerank_error": rerank_outcome.error,
+                "candidate_k": CANDIDATE_K,
+                "final_top_k": FINAL_TOP_K,
                 "rewrite": rewrite.model_dump(),
-                "raw_top_chunk_id": raw_hits[0].chunk.chunk_id if raw_hits else None,
-                "matched_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
-                "raw_retrieved_count": len(raw_hits),
-                "retrieved_count": len(reliable_hits),
-                "citation_count": len(citations),
+                "initial_top_chunk_id": original_candidates[0].chunk.chunk_id if original_candidates else None,
+                "candidate_chunk_ids": [hit.chunk.chunk_id for hit in candidates],
+                "reranked_chunk_ids": [hit.chunk.chunk_id for hit in reranked],
+                "selected_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
+                "rerank_reasons": {hit.chunk.chunk_id: hit.rerank_reasons for hit in reranked},
+                "scores": {
+                    hit.chunk.chunk_id: {"vector": hit.vector_score, "rerank": hit.rerank_score, "final": hit.score}
+                    for hit in reranked
+                },
                 "confidence_level": "low" if low_confidence else "high",
-                "top_score": top_score,
+                "citation_count": len(citations),
             },
-            "next_gap": "查询改写能缓解口语化问题，但相似规则同时召回时，top-k 第一名仍然可能不是真正答案。",
+            "next_gap": "重排能改善相似规则排序，但长尾售后词、规则编号和精确关键词只靠向量仍然容易漏召回。",
         }
         return ChatResponse(
             session_id=request.session_id,

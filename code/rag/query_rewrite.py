@@ -39,7 +39,7 @@ def build_rewrite_reason(normalization_reasons: list[str], rewrite_reasons: list
     reasons = [*normalization_reasons, *rewrite_reasons]
     if reasons:
         return "；".join(reasons) + "。"
-    return "未命中归一化或补词规则，保留原问题直接检索。"
+    return "未命中归一化或补词规则，保留原问题直接检索，后续只对候选片段做 reranker 重排。"
 
 
 def rewrite_retrieval_query(request: ChatRequest, intent: Intent) -> QueryRewrite:
@@ -56,10 +56,10 @@ def rewrite_retrieval_query(request: ChatRequest, intent: Intent) -> QueryRewrit
         add_rewrite_terms(added_terms, ["降噪耳机"])
         rewrite_reasons.append("补齐知识库里的具体商品类目“降噪耳机”")
         add_rewrite_terms(added_terms, ["会员价", "优惠券", "叠加", "结算页"])
-        rewrite_reasons.append("补齐会员价、优惠券叠加和结算页边界，避免旧活动规则抢到第一名")
+        rewrite_reasons.append("补齐会员价、优惠券叠加和结算页边界，给 reranker 更多排序信号")
         if request.runtime_member_level == "gold":
             add_rewrite_terms(added_terms, ["金卡"])
-            rewrite_reasons.append("运行时上下文显示当前用户是金卡会员，补充会员等级用于检索")
+            rewrite_reasons.append("运行时上下文显示当前用户是金卡会员，补充会员等级用于检索和重排")
     elif intent == "refund_request":
         add_rewrite_terms(added_terms, ["售后规则", "签收时间", "退货条件", "凭证"])
         rewrite_reasons.append("售后意图需要补齐签收时间、退货条件和凭证要求这些规则检索词")

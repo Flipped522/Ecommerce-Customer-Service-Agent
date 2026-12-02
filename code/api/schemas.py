@@ -1,10 +1,11 @@
-"""第 13 课数据结构。
+"""第 14 课数据结构。
 
-本课新增 `QueryRewrite`，把“用户原话”和“检索用问题”分开。
+本课在 `KnowledgeHit` 上增加 vector_score、rerank_score 和 rerank_reasons。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -52,11 +53,14 @@ class KnowledgeChunk(BaseModel):
 
 
 class KnowledgeHit(BaseModel):
-    """一次向量检索命中的知识片段和相似度分数。"""
+    """一次检索命中的知识片段、初始分和重排信息。"""
 
     chunk: KnowledgeChunk
     score: float = Field(ge=0, le=1)
     matched_keywords: list[str] = Field(default_factory=list)
+    vector_score: float = Field(ge=0, le=1)
+    rerank_score: float | None = Field(default=None, ge=0, le=1)
+    rerank_reasons: list[str] = Field(default_factory=list)
 
 
 class VectorRecord(BaseModel):
@@ -88,7 +92,7 @@ class Citation(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """第 13 课聊天响应。"""
+    """第 14 课聊天响应。"""
 
     session_id: str
     answer: str
@@ -96,3 +100,23 @@ class ChatResponse(BaseModel):
     citations: list[Citation]
     reasoning_summary: list[str]
     session_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RerankConfig:
+    """商业 reranker 调用配置。"""
+
+    api_key: str
+    base_url: str
+    model: str
+    instruction: str
+
+
+@dataclass(frozen=True)
+class RerankOutcome:
+    """reranker 返回的排序结果和运行模式。"""
+
+    hits: list[KnowledgeHit]
+    mode: str
+    model: str | None = None
+    error: str | None = None

@@ -1,4 +1,4 @@
-"""第 13 课运行配置。"""
+"""第 14 课运行配置。"""
 
 from __future__ import annotations
 
@@ -15,10 +15,19 @@ DEFAULT_COURSE_ENV_PATH = BASE_DIR.parent / "course.env"
 PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY"}
 DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
-TOP_K = 2
+CANDIDATE_K = 4
+FINAL_TOP_K = 2
 RETRIEVAL_SCORE_THRESHOLD = 0.2
-# 查询改写后仍按向量分数判断回答置信度；0.5 能挡住知识库外问题的弱相关命中。
+# 初召回恢复向量分数后，低置信线要挡住知识库外问题的弱相关候选。
 LOW_CONFIDENCE_THRESHOLD = 0.5
+RERANK_MODEL_DEFAULT = "Qwen/Qwen3-Reranker-8B"
+RERANK_INSTRUCTION_DEFAULT = (
+    "Given a customer-service query for XiaoZhe E-commerce, rank passages that directly support "
+    "the answer higher. Prefer current effective rules over expired campaign notes, and prefer "
+    "passages that contain the exact promotion, refund, shipping, or product constraints needed "
+    "to answer the user."
+)
+RERANK_TIMEOUT_SECONDS = 10.0
 NORMALIZATION_RULES: list[tuple[str, str, str]] = [
     ("那个", "", "去掉缺少上下文的指代词“那个”"),
     ("这个", "", "去掉缺少上下文的指代词“这个”"),
@@ -56,6 +65,15 @@ def load_course_env() -> Path | None:
         if key:
             os.environ.setdefault(key, value)
     return env_path
+
+
+def env_flag_enabled(name: str, default: bool = False) -> bool:
+    """读取布尔环境变量开关。"""
+
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def api_key_is_missing(api_key: str | None) -> bool:
