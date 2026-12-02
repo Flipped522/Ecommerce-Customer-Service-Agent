@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-14-reranker",
-    "number": 14,
-    "title": "相似规则太多，top-k 第一名不一定真对｜Reranker 重排",
-    "summary": "当前版本在查询改写后增加 reranker 层：默认用轻量重排拆解原理，配置商业 reranker 后可切到真实精排服务，让最终 citations 更贴近用户问题。"
+    "id": "lesson-15-hybrid-rag",
+    "number": 15,
+    "title": "只靠向量不行，关键词和规则路由也要上｜Hybrid RAG",
+    "summary": "当前版本把 pre-retrieval、关键词召回、场景词过滤和向量召回组合成 Hybrid RAG。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-14-reranker"
+    "version": "lesson-15-hybrid-rag"
   },
   "endpoints": {
     "health": true,
@@ -30,7 +30,9 @@
     "rag_quality_check": true,
     "query_rewrite": true,
     "reranker": true,
-    "hybrid_rag": false,
+    "hybrid_rag": true,
+    "keyword_retrieval": true,
+    "pre_retrieval": true,
     "rag_index_cache": false,
     "tool_calls": false,
     "workflow": false,
@@ -43,7 +45,6 @@
   },
   "disabled_reasons": {
     "reasoning_content": "当前版本只展示公开 RAG 过程摘要，不展示模型隐藏推理。",
-    "hybrid_rag": "关键词和向量混合召回留到第 15 课。",
     "rag_index_cache": "索引更新和 RAG 缓存留到第 16 课。",
     "tool_calls": "业务工具还没有接入。",
     "workflow": "售后工作流还没有接入。",
@@ -51,6 +52,6 @@
     "memory": "多轮记忆还没有接入。",
     "hooks": "Hooks 治理还没有接入。",
     "trace": "Trace 公开轨迹还没有接入。",
-    "evaluation": "当前只有 RAG 重排和低置信兜底检查思路，没有完整 Evaluation 平台。"
+    "evaluation": "当前只有 RAG 检索链路验证，没有完整 Evaluation 平台。"
   }
 }

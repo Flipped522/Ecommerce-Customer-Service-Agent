@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 14 版。客服 Agent 合并原话与改写查询召回的候选，用 Reranker 重排后选取回答依据。
+当前为第 15 版。客服 Agent 先按场景限定知识范围，再合并向量和关键词召回结果，为售后、物流等规则问题提供有引用的回答。
 
 ## 版本演进
 
@@ -118,17 +118,25 @@ if hits:
 
 两路向量召回按片段 ID 去重，保留较高的向量分，最多取 4 条候选重排。重排后最高分达到 0.50 时，取前 2 条生成引用。低于门槛时返回空引用并请用户补充信息。
 
+### 第 15 版 · Hybrid RAG
+
+检索前先识别场景并生成检索计划。向量路按余弦相似度找语义相近的片段，关键词路用简化的 BM25 风格规则匹配具体词。两路结果按片段 ID 去重，取较高一路的分数，再叠加场景和有效期权重。最多保留 2 条，最高最终分达到 0.34 时将入选片段用于引用和回答。证据不足时返回空引用并请用户补充信息。
+
 ## 核心代码
 
-[客服 Agent 的聊天流程](code/agents/customer_service_agent.py) 将改写、两路检索、重排和引用筛选串在一起。以下是召回完成后的关键调用。
+[客服 Agent 的聊天流程](code/agents/customer_service_agent.py) 先定检索范围，再召回候选并判断证据是否足够。
 
 ```python
-candidates = merge_candidates(original_candidates, rewritten_candidates)
-rerank_outcome = rerank_candidates(rewrite.rewritten_query, candidates)
-reranked = rerank_outcome.hits
+plan = pre_retrieval_plan(request, intent)
+hits, retrieval_debug = retrieve_knowledge(plan)
+low_confidence = is_low_confidence(hits)
+reliable_hits = [] if low_confidence else hits
+citations = build_citations(reliable_hits)
 ```
 
-[候选合并](code/rag/retrieval.py) 保留初始向量分。[重排入口](code/rag/reranker.py) 根据配置选择本地规则或商业服务。商业服务返回的 index 对应请求中的候选位置，后端据此写入重排分和说明。服务调用失败或返回空结果时，后端用本地规则重新排序，并在 rerank_error 中记录原因。[证据组装](code/rag/prompting.py) 将通过筛选的片段交给回答模型。
+- [检索计划](code/rag/planning.py) 根据问题判断场景，生成主题范围、向量查询和关键词词表。
+- [混合检索](code/rag/hybrid_retrieval.py) 分别召回向量和关键词候选，合并评分，并保留各路来源和分数。
+- [引用和模型输入](code/rag/prompting.py) 将通过置信度判断的片段转换成引用，并把它们作为回答模型的知识依据。
 
 ## 本地运行
 
@@ -142,12 +150,10 @@ python code/main.py
 
 默认使用硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可通过 `AGENT_OPENAI_BASE_URL` 设置服务地址，并通过 `AGENT_OPENAI_MODEL` 和 `AGENT_EMBEDDING_MODEL` 分别设置两个模型。也可以沿用项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。请将真实 Key 保存在本地。
 
-重排默认采用本地轻量规则。在项目根目录的 `course.env` 中设置 `AGENT_RAG_RERANK_ENABLED=true` 可启用商业重排，默认复用模型服务密钥。更改配置后重启后端。
-
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"14"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"15"}`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -159,25 +165,25 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-14",
+  "session_id": "demo-15",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
-  "user_message": "那个耳机活动还能叠券吗？"
+  "user_message": "耳机赠品少了，包装盒也压坏了，还能处理售后吗？"
 }
 ```
 
-- 在 `session_state.rag.rewrite` 下查看原话、改写结果、补词和原因。
-- 对照 `session_state.rag` 中的 `candidate_chunk_ids`、`reranked_chunk_ids` 和 `selected_chunk_ids` 查看初排、重排和引用筛选结果。
-- `citations[].snippet` 是重排后通过置信度检查的知识片段正文，`chunk_id` 可用于定位原始切片。
+- 看 `session_state.rag.plan` 中的 `allowed_topics`、`rewritten_query` 和 `keyword_terms`，确认检索范围与两路输入。
+- 对照 `vector_chunk_ids` 和 `keyword_chunk_ids` 看两路候选，再用 `source_scores` 和 `matched_chunk_ids` 看最终分数和通过置信度判断的片段。
+- 用 `citations[].snippet` 核对回答依据。本版提供知识库规则，实际订单的补发或退款资格需要业务核验。
 
 ## 代码结构
 
 | 文件 | 职责 |
 | --- | --- |
 | `code/main.py`、`code/api/routes.py` | 启动 FastAPI 并提供健康检查、能力声明和聊天接口。 |
-| `code/api/schemas.py` | 定义请求、响应、改写结果、知识片段和引用结构。 |
-| `code/agents/customer_service_agent.py` | 编排查询改写、两路召回、重排、低置信兜底和回答。 |
-| `code/knowledge_chunks.json`、`code/rag/knowledge_base.py` | 保存并加载预先整理的知识片段。 |
-| `code/config/settings.py`、`code/rag/query_rewrite.py` | 配置归一化规则并生成检索查询。 |
-| `code/embeddings/client.py`、`code/rag/retrieval.py` | 获取并缓存向量，计算相似度和判断置信度。 |
+| `code/agent_capabilities.json`、`code/api/schemas.py` | 声明 Hybrid RAG 能力并定义 API、检索计划和命中结构。 |
+| `code/agents/customer_service_agent.py` | 编排检索、置信度判断和回答，并返回调试字段。 |
+| `code/knowledge_chunks.json`、`code/rag/knowledge_base.py` | 保存并加载带主题标签的知识片段。 |
+| `code/rag/planning.py`、`code/config/settings.py` | 生成检索计划并配置召回数量和置信度阈值。 |
+| `code/embeddings/client.py`、`code/rag/hybrid_retrieval.py` | 获取向量、执行两路召回并合并评分。 |
 | `code/rag/prompting.py`、`code/models/llm_client.py` | 生成引用、组装提示词并调用聊天模型。 |

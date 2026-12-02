@@ -1,11 +1,10 @@
-"""第 14 课数据结构。
+"""第 15 课数据结构。
 
-本课在 `KnowledgeHit` 上增加 vector_score、rerank_score 和 rerank_reasons。
+本课新增 `RetrievalPlan`，表示检索前的场景路由和关键词补全。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -22,6 +21,7 @@ Intent = Literal[
     "unknown",
 ]
 KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping"]
+RetrievalScene = Literal["promotion", "after_sale", "shipping", "product", "unknown"]
 KnowledgeStatus = Literal["current", "expired", "reference"]
 
 
@@ -52,32 +52,27 @@ class KnowledgeChunk(BaseModel):
     text: str
 
 
-class KnowledgeHit(BaseModel):
-    """一次检索命中的知识片段、初始分和重排信息。"""
-
-    chunk: KnowledgeChunk
-    score: float = Field(ge=0, le=1)
-    matched_keywords: list[str] = Field(default_factory=list)
-    vector_score: float = Field(ge=0, le=1)
-    rerank_score: float | None = Field(default=None, ge=0, le=1)
-    rerank_reasons: list[str] = Field(default_factory=list)
-
-
-class VectorRecord(BaseModel):
-    """进程内向量库保存的一条知识向量记录。"""
-
-    chunk: KnowledgeChunk
-    embedding: list[float]
-
-
-class QueryRewrite(BaseModel):
-    """检索改写结果，保留原话和改写后的查询。"""
+class RetrievalPlan(BaseModel):
+    """检索前计划：场景、主题范围和关键词补充。"""
 
     original_query: str
     rewritten_query: str
-    applied: bool
-    added_terms: list[str]
+    scene: RetrievalScene
+    allowed_topics: list[KnowledgeTopic]
+    keyword_terms: list[str]
     reason: str
+
+
+class KnowledgeHit(BaseModel):
+    """Hybrid RAG 命中的知识片段和多路召回分数。"""
+
+    chunk: KnowledgeChunk
+    score: float = Field(ge=0, le=1)
+    vector_score: float = Field(default=0, ge=0, le=1)
+    keyword_score: float = Field(default=0, ge=0, le=1)
+    sources: list[str] = Field(default_factory=list)
+    matched_keywords: list[str] = Field(default_factory=list)
+    rerank_reasons: list[str] = Field(default_factory=list)
 
 
 class Citation(BaseModel):
@@ -92,7 +87,7 @@ class Citation(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """第 14 课聊天响应。"""
+    """第 15 课聊天响应。"""
 
     session_id: str
     answer: str
@@ -100,23 +95,3 @@ class ChatResponse(BaseModel):
     citations: list[Citation]
     reasoning_summary: list[str]
     session_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class RerankConfig:
-    """商业 reranker 调用配置。"""
-
-    api_key: str
-    base_url: str
-    model: str
-    instruction: str
-
-
-@dataclass(frozen=True)
-class RerankOutcome:
-    """reranker 返回的排序结果和运行模式。"""
-
-    hits: list[KnowledgeHit]
-    mode: str
-    model: str | None = None
-    error: str | None = None

@@ -1,7 +1,4 @@
-"""FastAPI 路由层。
-
-查询改写发生在 Agent 内部，HTTP 入口仍然保持 `/chat` 不变。
-"""
+"""FastAPI 路由层。"""
 
 from __future__ import annotations
 
@@ -9,13 +6,13 @@ from typing import Any, Callable
 
 from fastapi import APIRouter
 
-from agents.customer_service_agent import Lesson14Agent
+from agents.customer_service_agent import Lesson15Agent
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
-def create_router(agent_provider: Callable[[], Lesson14Agent]) -> APIRouter:
-    """创建第 14 课路由。"""
+def create_router(agent_provider: Callable[[], Lesson15Agent]) -> APIRouter:
+    """创建第 15 课路由。"""
 
     router = APIRouter()
 
@@ -23,7 +20,7 @@ def create_router(agent_provider: Callable[[], Lesson14Agent]) -> APIRouter:
     def health() -> dict[str, str]:
         """返回轻量健康检查。"""
 
-        return {"status": "ok", "lesson": "14"}
+        return {"status": "ok", "lesson": "15"}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:

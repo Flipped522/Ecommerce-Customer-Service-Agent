@@ -1,48 +1,28 @@
-"""第 14 课 Reranker 重排版 Agent。"""
+"""第 15 课 Hybrid RAG 版 Agent。"""
 
 from __future__ import annotations
 
 from course_runtime.course_logging import log_course_event, observe_chat
 
-from api.schemas import ChatRequest, ChatResponse, Intent
-from config.settings import CANDIDATE_K, FINAL_TOP_K, RETRIEVAL_SCORE_THRESHOLD
-from embeddings.client import EmbeddingClient, read_embedding_model_name
-from models.llm_client import call_chat_model
+from api.schemas import ChatRequest, ChatResponse
+from config.settings import FINAL_TOP_K, KEYWORD_TOP_K, VECTOR_TOP_K
+from models.llm_client import generate_stable_rag_answer
+from rag.hybrid_retrieval import is_low_confidence, retrieve_knowledge
+from rag.planning import classify_intent, pre_retrieval_plan
 from rag.prompting import build_citations, render_rag_messages
-from rag.query_rewrite import normalize_query, rewrite_retrieval_query
-from rag.reranker import rerank_candidates
-from rag.retrieval import is_low_confidence, merge_candidates, retrieve_candidates
 
 
-def classify_intent(user_message: str) -> Intent:
-    """用归一化后的文本识别粗意图。"""
+class Lesson15Agent:
+    """Hybrid RAG 版 Agent。"""
 
-    message = normalize_query(user_message)
-    if any(word in message for word in ["投诉", "举报", "赔偿", "曝光", "315"]):
-        return "complaint"
-    if any(word in message for word in ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题", "无理由"]):
-        return "refund_request"
-    if any(word in message for word in ["物流", "快递", "发货", "到哪", "运单"]):
-        return "order_query"
-    if any(word in message for word in ["优惠", "活动", "会员价", "券", "满减", "折扣"]):
-        return "promotion_consult"
-    if any(word in message for word in ["耳机", "充电器", "音箱", "推荐", "哪个好"]):
-        return "product_consult"
-    return "unknown"
-
-
-class Lesson14Agent:
-    """Reranker 重排版 Agent。"""
-
-    def __init__(self, *, embedding_client: EmbeddingClient | None = None) -> None:
+    def __init__(self) -> None:
         """初始化最小会话状态。"""
 
         self._message_count_by_session: dict[str, int] = {}
-        self._embedding_client = embedding_client
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """执行一次召回候选后再重排的 RAG 问答。"""
+        """执行一次带检索前计划的 Hybrid RAG 问答。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
@@ -50,32 +30,35 @@ class Lesson14Agent:
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent)
-        rewrite = rewrite_retrieval_query(request, intent)
-        log_course_event("QUERY_REWRITTEN", "检索问题改写完成", teaching=True, applied=rewrite.applied, rewritten_query=rewrite.rewritten_query)
-        original_candidates = retrieve_candidates(request.user_message, embedding_client=self._embedding_client)
-        rewritten_candidates = retrieve_candidates(rewrite.rewritten_query, embedding_client=self._embedding_client)
-        candidates = merge_candidates(original_candidates, rewritten_candidates)
-        log_course_event("RAG_CANDIDATES_MERGED", "多路候选合并完成", candidate_count=len(candidates), chunk_ids=[hit.chunk.chunk_id for hit in candidates])
-        rerank_outcome = rerank_candidates(rewrite.rewritten_query, candidates)
-        log_course_event("RERANK_COMPLETED", "候选重排完成", teaching=True, mode=rerank_outcome.mode, candidate_count=len(candidates), scores=[hit.score for hit in rerank_outcome.hits])
-        reranked = rerank_outcome.hits
-        low_confidence = is_low_confidence(reranked)
-        log_course_event("CONFIDENCE_DECIDED", "重排结果置信度判断完成", low_confidence=low_confidence, top_score=reranked[0].score if reranked else 0.0)
-        reliable_hits = [] if low_confidence else reranked[:FINAL_TOP_K]
+        plan = pre_retrieval_plan(request, intent)
+        log_course_event("RETRIEVAL_PLAN_CREATED", "检索计划生成完成", teaching=True, scene=plan.scene, rewritten_query=plan.rewritten_query, allowed_topics=plan.allowed_topics, keyword_terms=plan.keyword_terms)
+        hits, retrieval_debug = retrieve_knowledge(plan)
+        log_course_event("HYBRID_RETRIEVED", "Hybrid RAG检索完成", teaching=True, hit_count=len(hits), vector_chunk_ids=retrieval_debug.get("vector_chunk_ids"), keyword_chunk_ids=retrieval_debug.get("keyword_chunk_ids"), source_scores=retrieval_debug.get("source_scores"))
+        low_confidence = is_low_confidence(hits)
+        log_course_event("CONFIDENCE_DECIDED", "混合检索置信度判断完成", low_confidence=low_confidence, top_score=hits[0].score if hits else 0.0)
+        reliable_hits = [] if low_confidence else hits
         citations = build_citations(reliable_hits)
-        log_course_event("CITATIONS_BUILT", "最终引用生成完成", citation_count=len(citations))
+        log_course_event("CITATIONS_BUILT", "可靠引用生成完成", citation_count=len(citations))
         if reliable_hits:
-            answer = call_chat_model(render_rag_messages(request, rewrite, reliable_hits))
+            model_answer = generate_stable_rag_answer(render_rag_messages(request, plan, reliable_hits))
+            answer = model_answer.answer
+            model_answer_state = model_answer.model_dump()
         else:
             answer = "我现在没有找到足够可靠的小哲电商规则依据，不能直接给出结论。请补充商品、活动页或售后条件后再核验。"
+            model_answer_state = {
+                "used_model": False,
+                "model_name": None,
+                "fallback_reason": "low_confidence_no_model_answer",
+                "source": "stable_rag_guardrail",
+            }
 
         reasoning_summary = [
-            f"后端先召回候选片段，再用 {rerank_outcome.mode} reranker 重新排序。",
-            f"初步召回第一名是 {original_candidates[0].chunk.chunk_id if original_candidates else 'none'}，重排后第一名是 {reranked[0].chunk.chunk_id if reranked else 'none'}。",
-            "第 14 课只重排知识片段，不接入业务工具，也不把重排过程包装成完整 Eval 平台。",
+            "后端先做 pre-retrieval，判断问题属于哪类知识场景。",
+            f"本轮场景是 {plan.scene}，再组合向量召回和关键词召回。",
+            "第 15 课只升级知识检索质量，不接入订单、物流、库存或退款进度工具。",
         ]
         session_state = {
-            "agent_version": "lesson-14-reranker",
+            "agent_version": "lesson-15-hybrid-rag",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -85,28 +68,18 @@ class Lesson14Agent:
                 "page_context": request.runtime_context or {},
             },
             "rag": {
-                "mode": "query_rewrite_with_reranker",
-                "embedding_model": read_embedding_model_name(),
-                "score_threshold": RETRIEVAL_SCORE_THRESHOLD,
-                "rerank_mode": rerank_outcome.mode,
-                "rerank_model": rerank_outcome.model,
-                "rerank_error": rerank_outcome.error,
-                "candidate_k": CANDIDATE_K,
+                "mode": "hybrid_rag",
+                "plan": plan.model_dump(),
+                "vector_top_k": VECTOR_TOP_K,
+                "keyword_top_k": KEYWORD_TOP_K,
                 "final_top_k": FINAL_TOP_K,
-                "rewrite": rewrite.model_dump(),
-                "initial_top_chunk_id": original_candidates[0].chunk.chunk_id if original_candidates else None,
-                "candidate_chunk_ids": [hit.chunk.chunk_id for hit in candidates],
-                "reranked_chunk_ids": [hit.chunk.chunk_id for hit in reranked],
-                "selected_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
-                "rerank_reasons": {hit.chunk.chunk_id: hit.rerank_reasons for hit in reranked},
-                "scores": {
-                    hit.chunk.chunk_id: {"vector": hit.vector_score, "rerank": hit.rerank_score, "final": hit.score}
-                    for hit in reranked
-                },
+                "matched_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
                 "confidence_level": "low" if low_confidence else "high",
                 "citation_count": len(citations),
+                "model_answer": model_answer_state,
+                **retrieval_debug,
             },
-            "next_gap": "重排能改善相似规则排序，但长尾售后词、规则编号和精确关键词只靠向量仍然容易漏召回。",
+            "next_gap": "Hybrid RAG 让召回更稳，但大促前规则暴涨时，索引重建、增量更新和缓存边界会成为新的压力。",
         }
         return ChatResponse(
             session_id=request.session_id,
