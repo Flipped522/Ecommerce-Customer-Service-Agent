@@ -1,8 +1,8 @@
-"""第 15 课 Prompt 和 citations 构造。"""
+"""第 16 课 Prompt 和 citations 构造。"""
 
 from __future__ import annotations
 
-from api.schemas import ChatRequest, Citation, KnowledgeHit, RetrievalPlan
+from api.schemas import ChatRequest, Citation, KnowledgeHit, KnowledgeIndex, RetrievalPlan
 
 
 def build_citations(hits: list[KnowledgeHit]) -> list[Citation]:
@@ -21,8 +21,8 @@ def build_citations(hits: list[KnowledgeHit]) -> list[Citation]:
     ]
 
 
-def render_rag_messages(request: ChatRequest, plan: RetrievalPlan, hits: list[KnowledgeHit]) -> list[dict[str, str]]:
-    """把 Hybrid RAG 最终命中渲染成模型输入。"""
+def render_rag_messages(request: ChatRequest, plan: RetrievalPlan, hits: list[KnowledgeHit], index: KnowledgeIndex) -> list[dict[str, str]]:
+    """把当前索引版本中的命中知识渲染成模型输入。"""
 
     evidence = "\n".join(
         f"[{index}] {hit.chunk.title} sources={','.join(hit.sources)} score={hit.score}\n{hit.chunk.text}"
@@ -32,13 +32,14 @@ def render_rag_messages(request: ChatRequest, plan: RetrievalPlan, hits: list[Kn
         {
             "role": "system",
             "content": (
-                "你是小哲电商公司的客服 Agent。只能依据 Hybrid RAG 最终命中的知识回答稳定规则问题；"
-                "实时订单、物流、库存和退款进度需要业务系统核验。"
+                "你是小哲电商公司的客服 Agent。只能依据当前索引版本里的稳定知识回答；"
+                "实时订单、物流、库存和退款进度需要业务工具核验。"
             ),
         },
         {
             "role": "user",
             "content": (
+                f"索引版本：{index.version}\n"
                 f"用户原话：{request.user_message}\n"
                 f"pre-retrieval 场景：{plan.scene}\n"
                 f"检索问题：{plan.rewritten_query}\n"

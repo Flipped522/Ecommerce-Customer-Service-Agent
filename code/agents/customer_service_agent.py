@@ -1,19 +1,19 @@
-"""第 15 课 Hybrid RAG 版 Agent。"""
+"""第 16 课索引更新与 RAG 缓存版 Agent。"""
 
 from __future__ import annotations
 
 from course_runtime.course_logging import log_course_event, observe_chat
 
 from api.schemas import ChatRequest, ChatResponse
-from config.settings import FINAL_TOP_K, KEYWORD_TOP_K, VECTOR_TOP_K
 from models.llm_client import generate_stable_rag_answer
 from rag.hybrid_retrieval import is_low_confidence, retrieve_knowledge
-from rag.planning import classify_intent, pre_retrieval_plan
+from rag.index_cache import get_knowledge_index
+from rag.planning import classify_intent, is_realtime_business_query, pre_retrieval_plan
 from rag.prompting import build_citations, render_rag_messages
 
 
-class Lesson15Agent:
-    """Hybrid RAG 版 Agent。"""
+class Lesson16Agent:
+    """索引更新与 RAG 缓存版 Agent。"""
 
     def __init__(self) -> None:
         """初始化最小会话状态。"""
@@ -22,7 +22,7 @@ class Lesson15Agent:
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
-        """执行一次带检索前计划的 Hybrid RAG 问答。"""
+        """执行一次带索引版本和检索缓存的 Hybrid RAG 问答。"""
 
         self._message_count_by_session[request.session_id] = (
             self._message_count_by_session.get(request.session_id, 0) + 1
@@ -32,15 +32,29 @@ class Lesson15Agent:
         log_course_event("INTENT_CLASSIFIED", "意图识别完成", intent=intent)
         plan = pre_retrieval_plan(request, intent)
         log_course_event("RETRIEVAL_PLAN_CREATED", "检索计划生成完成", teaching=True, scene=plan.scene, rewritten_query=plan.rewritten_query, allowed_topics=plan.allowed_topics, keyword_terms=plan.keyword_terms)
-        hits, retrieval_debug = retrieve_knowledge(plan)
-        log_course_event("HYBRID_RETRIEVED", "Hybrid RAG检索完成", teaching=True, hit_count=len(hits), vector_chunk_ids=retrieval_debug.get("vector_chunk_ids"), keyword_chunk_ids=retrieval_debug.get("keyword_chunk_ids"), source_scores=retrieval_debug.get("source_scores"))
-        low_confidence = is_low_confidence(hits)
-        log_course_event("CONFIDENCE_DECIDED", "混合检索置信度判断完成", low_confidence=low_confidence, top_score=hits[0].score if hits else 0.0)
+        index = get_knowledge_index()
+        log_course_event("KNOWLEDGE_INDEX_READY", "知识索引已就绪", teaching=True, version=index.version, fingerprint=index.fingerprint, chunk_count=index.chunk_count)
+        realtime_gap = is_realtime_business_query(request.user_message)
+        log_course_event("REALTIME_QUERY_DECIDED", "实时业务问题判断完成", realtime_gap=realtime_gap)
+        hits, retrieval_debug = retrieve_knowledge(plan, index)
+        log_course_event("RAG_CACHE_DECIDED", "检索缓存判断完成", teaching=True, cache_hit=retrieval_debug["cache"]["cache_hit"], cacheable=retrieval_debug["cache"]["cacheable"], cache_key=retrieval_debug["cache"]["cache_key"], reason=retrieval_debug["cache"]["reason"])
+        log_course_event("HYBRID_RETRIEVED", "Hybrid RAG检索完成", hit_count=len(hits), vector_chunk_ids=retrieval_debug.get("vector_chunk_ids"), keyword_chunk_ids=retrieval_debug.get("keyword_chunk_ids"), source_scores=retrieval_debug.get("source_scores"))
+        low_confidence = realtime_gap or is_low_confidence(hits)
+        log_course_event("CONFIDENCE_DECIDED", "检索置信度判断完成", teaching=True, low_confidence=low_confidence, realtime_gap=realtime_gap, top_score=hits[0].score if hits else 0.0)
         reliable_hits = [] if low_confidence else hits
         citations = build_citations(reliable_hits)
         log_course_event("CITATIONS_BUILT", "可靠引用生成完成", citation_count=len(citations))
-        if reliable_hits:
-            model_answer = generate_stable_rag_answer(render_rag_messages(request, plan, reliable_hits))
+        if realtime_gap:
+            # 第 16 课还没有业务事实服务；遇到实时状态问题先保守承认缺口，避免 RAG 缓存误答。
+            answer = "知识库再强，也查不到正在路上的快递或某个订单的实时状态。这个问题需要接入业务工具后再查询。"
+            model_answer_state = {
+                "used_model": False,
+                "model_name": None,
+                "fallback_reason": "realtime_gap_no_model_answer",
+                "source": "stable_rag_guardrail",
+            }
+        elif reliable_hits:
+            model_answer = generate_stable_rag_answer(render_rag_messages(request, plan, reliable_hits, index))
             answer = model_answer.answer
             model_answer_state = model_answer.model_dump()
         else:
@@ -53,12 +67,12 @@ class Lesson15Agent:
             }
 
         reasoning_summary = [
-            "后端先做 pre-retrieval，判断问题属于哪类知识场景。",
-            f"本轮场景是 {plan.scene}，再组合向量召回和关键词召回。",
-            "第 15 课只升级知识检索质量，不接入订单、物流、库存或退款进度工具。",
+            "后端先确认当前知识索引版本，再执行 Hybrid RAG。",
+            f"本轮索引版本是 {index.version}，检索缓存命中为 {retrieval_debug['cache']['cache_hit']}。",
+            "RAG 缓存只缓存稳定知识检索结果，不缓存最终回答，也不缓存实时业务问题。",
         ]
         session_state = {
-            "agent_version": "lesson-15-hybrid-rag",
+            "agent_version": "lesson-16-index-cache",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -68,18 +82,22 @@ class Lesson15Agent:
                 "page_context": request.runtime_context or {},
             },
             "rag": {
-                "mode": "hybrid_rag",
+                "mode": "hybrid_rag_with_index_cache",
                 "plan": plan.model_dump(),
-                "vector_top_k": VECTOR_TOP_K,
-                "keyword_top_k": KEYWORD_TOP_K,
-                "final_top_k": FINAL_TOP_K,
+                "index": {
+                    "version": index.version,
+                    "fingerprint": index.fingerprint,
+                    "chunk_count": index.chunk_count,
+                    "inverted_term_count": len(index.inverted_index),
+                },
                 "matched_chunk_ids": [hit.chunk.chunk_id for hit in reliable_hits],
                 "confidence_level": "low" if low_confidence else "high",
                 "citation_count": len(citations),
+                "realtime_gap": realtime_gap,
                 "model_answer": model_answer_state,
                 **retrieval_debug,
             },
-            "next_gap": "Hybrid RAG 让召回更稳，但大促前规则暴涨时，索引重建、增量更新和缓存边界会成为新的压力。",
+            "next_gap": "知识库检索越来越稳，但用户开始问订单、物流、库存和退款进度。知识库再强，也查不到正在路上的快递，下一幕必须让 Agent 使用业务工具。",
         }
         return ChatResponse(
             session_id=request.session_id,

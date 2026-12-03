@@ -1,6 +1,6 @@
-"""第 15 课数据结构。
+"""第 16 课数据结构。
 
-本课新增 `RetrievalPlan`，表示检索前的场景路由和关键词补全。
+本课新增 `KnowledgeIndex` 和 `RetrievalCacheEntry`，用于索引版本和检索缓存。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ Intent = Literal[
     "complaint",
     "unknown",
 ]
-KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping"]
+KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping", "faq"]
 RetrievalScene = Literal["promotion", "after_sale", "shipping", "product", "unknown"]
 KnowledgeStatus = Literal["current", "expired", "reference"]
 
@@ -52,6 +52,16 @@ class KnowledgeChunk(BaseModel):
     text: str
 
 
+class KnowledgeIndex(BaseModel):
+    """内存中的知识索引快照。"""
+
+    version: str
+    fingerprint: str
+    chunk_count: int
+    chunks_by_id: dict[str, KnowledgeChunk]
+    inverted_index: dict[str, list[str]]
+
+
 class RetrievalPlan(BaseModel):
     """检索前计划：场景、主题范围和关键词补充。"""
 
@@ -75,6 +85,15 @@ class KnowledgeHit(BaseModel):
     rerank_reasons: list[str] = Field(default_factory=list)
 
 
+class RetrievalCacheEntry(BaseModel):
+    """RAG 检索缓存条目，只保存命中结果，不保存最终回答。"""
+
+    index_version: str
+    plan: RetrievalPlan
+    hits: list[KnowledgeHit]
+    retrieval_debug: dict[str, Any]
+
+
 class Citation(BaseModel):
     """返回给调试后台的引用证据。"""
 
@@ -87,7 +106,7 @@ class Citation(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """第 15 课聊天响应。"""
+    """第 16 课聊天响应。"""
 
     session_id: str
     answer: str

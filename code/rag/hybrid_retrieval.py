@@ -1,18 +1,18 @@
-"""第 15 课 Hybrid RAG 检索。"""
+"""沿用前序稳定知识 RAG 的 Hybrid RAG 检索。"""
 
 from __future__ import annotations
 
 import math
 from typing import Any
 
-from api.schemas import KnowledgeChunk, KnowledgeHit, RetrievalPlan
+from api.schemas import KnowledgeChunk, KnowledgeHit, KnowledgeIndex, RetrievalCacheEntry, RetrievalPlan
 from config.settings import FINAL_TOP_K, KEYWORD_TOP_K, LOW_CONFIDENCE_THRESHOLD, VECTOR_TOP_K
 from embeddings.client import DEFAULT_EMBEDDING_CLIENT, EmbeddingClient, embed_text, embed_texts
-from rag.knowledge_base import load_knowledge_chunks
-from rag.planning import normalize_query, topic_allowed
+from rag.index_cache import RAG_RETRIEVAL_CACHE, cache_key_for, cache_policy_for
+from rag.planning import is_realtime_business_query, normalize_query, topic_allowed
 
 
-_VECTOR_STORE_CACHE: dict[int, list[tuple[KnowledgeChunk, list[float]]]] = {}
+_INDEX_VECTOR_CACHE: dict[tuple[str, int], list[tuple[KnowledgeChunk, list[float]]]] = {}
 
 
 def cosine_similarity(left: list[float], right: list[float]) -> float:
@@ -33,31 +33,35 @@ def chunk_embedding_text(chunk: KnowledgeChunk) -> str:
     return f"{chunk.title}\n{chunk.section}\n关键词：{' '.join(chunk.keywords)}\n{chunk.text}"
 
 
-def get_vector_store(embedding_client: EmbeddingClient | None = None) -> list[tuple[KnowledgeChunk, list[float]]]:
-    """按 embedding 客户端缓存知识向量，避免每轮重复向量化。"""
+def get_index_vector_store(
+    index: KnowledgeIndex,
+    embedding_client: EmbeddingClient | None = None,
+) -> list[tuple[KnowledgeChunk, list[float]]]:
+    """按索引版本和 embedding 客户端缓存知识向量。"""
 
     client = embedding_client or DEFAULT_EMBEDDING_CLIENT
-    cache_key = id(client)
-    if cache_key not in _VECTOR_STORE_CACHE:
-        chunks = load_knowledge_chunks()
+    cache_key = (index.version, id(client))
+    if cache_key not in _INDEX_VECTOR_CACHE:
+        chunks = list(index.chunks_by_id.values())
         embeddings = embed_texts([chunk_embedding_text(chunk) for chunk in chunks], client)
-        _VECTOR_STORE_CACHE[cache_key] = list(zip(chunks, embeddings))
-    return _VECTOR_STORE_CACHE[cache_key]
+        _INDEX_VECTOR_CACHE[cache_key] = list(zip(chunks, embeddings))
+    return _INDEX_VECTOR_CACHE[cache_key]
 
 
-def vector_retrieve(plan: RetrievalPlan, embedding_client: EmbeddingClient | None = None) -> list[KnowledgeHit]:
+def vector_retrieve(plan: RetrievalPlan, index: KnowledgeIndex, embedding_client: EmbeddingClient | None = None) -> list[KnowledgeHit]:
     """用真实 embedding 向量召回语义相似片段。"""
 
-    query_embedding = embed_text(normalize_query(plan.rewritten_query), embedding_client)
+    normalized_query = normalize_query(plan.rewritten_query)
+    query_embedding = embed_text(normalized_query, embedding_client)
     hits: list[KnowledgeHit] = []
-    for chunk, chunk_embedding in get_vector_store(embedding_client):
+    for chunk, chunk_embedding in get_index_vector_store(index, embedding_client):
         if not topic_allowed(chunk, plan):
             continue
         vector_score = cosine_similarity(query_embedding, chunk_embedding)
         score = round(max(0.0, min(1.0, vector_score)), 3)
         if score <= 0:
             continue
-        matched = [keyword for keyword in chunk.keywords if keyword.lower() in normalize_query(plan.rewritten_query)]
+        matched = [keyword for keyword in chunk.keywords if keyword.lower() in normalized_query]
         hits.append(
             KnowledgeHit(
                 chunk=chunk,
@@ -70,20 +74,19 @@ def vector_retrieve(plan: RetrievalPlan, embedding_client: EmbeddingClient | Non
     return sorted(hits, key=lambda hit: hit.vector_score, reverse=True)[:VECTOR_TOP_K]
 
 
-def keyword_retrieve(plan: RetrievalPlan) -> list[KnowledgeHit]:
+def keyword_retrieve(plan: RetrievalPlan, index: KnowledgeIndex) -> list[KnowledgeHit]:
     """用关键词召回补足长尾精确词。"""
 
     terms = plan.keyword_terms
     rare_terms = {"赠品", "包装盒", "压坏", "结算页", "无理由", "会员价"}
     hits: list[KnowledgeHit] = []
-    for chunk in load_knowledge_chunks():
+    for chunk in index.chunks_by_id.values():
         if not topic_allowed(chunk, plan):
             continue
         matched = [term for term in terms if term in chunk.keywords or term in chunk.text]
         if not matched:
             continue
         # 这里不是完整 BM25，只保留 BM25 的直觉：稀有关键词比泛词更能区分规则。
-        # `/ 8` 是课程版归一化，把几个关键词累计命中的分数压回 0-1，方便和向量分数放在同一视图里观察。
         raw_score = sum(2.0 if term in rare_terms else 1.0 for term in set(matched))
         score = round(min(1.0, raw_score / 8), 3)
         hits.append(
@@ -123,10 +126,8 @@ def merge_hybrid_hits(plan: RetrievalPlan, vector_hits: list[KnowledgeHit], keyw
     for hit in merged.values():
         if hit.chunk.status == "expired" and "当前" in plan.rewritten_query:
             continue
-        # topic_allowed 已经过滤过主题，这个加权只用于把“命中本轮检索场景”显式写进分数和调试原因。
         route_boost = 0.08 if hit.chunk.topic in plan.allowed_topics else 0
         freshness_boost = 0.06 if hit.chunk.status == "current" else -0.1
-        # Hybrid RAG 是互补召回：任一路有强证据都应留下，再叠加路由和有效期信号。
         score = round(max(0.0, min(1.0, max(hit.vector_score, hit.keyword_score) + route_boost + freshness_boost)), 3)
         reasons = [f"{source}召回" for source in hit.sources]
         if route_boost:
@@ -137,12 +138,32 @@ def merge_hybrid_hits(plan: RetrievalPlan, vector_hits: list[KnowledgeHit], keyw
     return sorted(final_hits, key=lambda hit: hit.score, reverse=True)[:FINAL_TOP_K]
 
 
-def retrieve_knowledge(plan: RetrievalPlan) -> tuple[list[KnowledgeHit], dict[str, Any]]:
-    """执行 Hybrid RAG，并返回命中结果和调试信息。"""
+def retrieve_knowledge(plan: RetrievalPlan, index: KnowledgeIndex) -> tuple[list[KnowledgeHit], dict[str, Any]]:
+    """执行带检索缓存的 Hybrid RAG，并返回命中结果和调试信息。"""
 
-    vector_hits = vector_retrieve(plan)
-    keyword_hits = keyword_retrieve(plan)
+    key = cache_key_for(plan, index)
+    # 实时业务事实不是知识检索问题：先短路，既不读取缓存，也不产生无效 embedding 请求。
+    if is_realtime_business_query(plan.original_query):
+        policy = cache_policy_for(plan, [])
+        return [], {
+            "vector_chunk_ids": [],
+            "keyword_chunk_ids": [],
+            "source_scores": {},
+            "cache": {**policy, "cache_hit": False, "cache_key": key},
+        }
+
+    cached = RAG_RETRIEVAL_CACHE.get(key)
+    if cached is not None:
+        policy = cache_policy_for(plan, cached.hits)
+        if policy["cacheable"]:
+            debug = dict(cached.retrieval_debug)
+            debug["cache"] = {**policy, "cache_hit": True, "cache_key": key}
+            return cached.hits, debug
+
+    vector_hits = vector_retrieve(plan, index)
+    keyword_hits = keyword_retrieve(plan, index)
     final_hits = merge_hybrid_hits(plan, vector_hits, keyword_hits)
+    policy = cache_policy_for(plan, final_hits)
     debug = {
         "vector_chunk_ids": [hit.chunk.chunk_id for hit in vector_hits],
         "keyword_chunk_ids": [hit.chunk.chunk_id for hit in keyword_hits],
@@ -150,7 +171,10 @@ def retrieve_knowledge(plan: RetrievalPlan) -> tuple[list[KnowledgeHit], dict[st
             hit.chunk.chunk_id: {"vector": hit.vector_score, "keyword": hit.keyword_score, "final": hit.score, "sources": hit.sources}
             for hit in final_hits
         },
+        "cache": {**policy, "cache_hit": False, "cache_key": key},
     }
+    if policy["cacheable"]:
+        RAG_RETRIEVAL_CACHE[key] = RetrievalCacheEntry(index_version=index.version, plan=plan, hits=final_hits, retrieval_debug=debug)
     return final_hits, debug
 
 

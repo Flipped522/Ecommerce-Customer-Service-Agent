@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 15 版。客服 Agent 先按场景限定知识范围，再合并向量和关键词召回结果，为售后、物流等规则问题提供有引用的回答。
+当前为第 16 版。客服 Agent 用带版本的知识索引执行混合检索，为稳定规则问题提供有引用的回答，并复用符合条件的检索结果。
 
 ## 版本演进
 
@@ -122,21 +122,15 @@ if hits:
 
 检索前先识别场景并生成检索计划。向量路按余弦相似度找语义相近的片段，关键词路用简化的 BM25 风格规则匹配具体词。两路结果按片段 ID 去重，取较高一路的分数，再叠加场景和有效期权重。最多保留 2 条，最高最终分达到 0.34 时将入选片段用于引用和回答。证据不足时返回空引用并请用户补充信息。
 
+### 第 16 版 · 索引更新与检索缓存
+
+在混合检索上增加带版本的内存知识索引。重建索引时清空检索缓存。实时订单、物流、库存和退款进度问题会跳过知识检索与缓存，提示需要业务工具核验。
+
 ## 核心代码
 
-[客服 Agent 的聊天流程](code/agents/customer_service_agent.py) 先定检索范围，再召回候选并判断证据是否足够。
-
-```python
-plan = pre_retrieval_plan(request, intent)
-hits, retrieval_debug = retrieve_knowledge(plan)
-low_confidence = is_low_confidence(hits)
-reliable_hits = [] if low_confidence else hits
-citations = build_citations(reliable_hits)
-```
-
-- [检索计划](code/rag/planning.py) 根据问题判断场景，生成主题范围、向量查询和关键词词表。
-- [混合检索](code/rag/hybrid_retrieval.py) 分别召回向量和关键词候选，合并评分，并保留各路来源和分数。
-- [引用和模型输入](code/rag/prompting.py) 将通过置信度判断的片段转换成引用，并把它们作为回答模型的知识依据。
+1. [构建知识索引和缓存键](code/rag/index_cache.py)。根据知识片段生成索引版本。缓存键包含索引版本、检索场景、归一化后的改写问题、允许主题和关键词。
+2. [执行检索与缓存读写](code/rag/hybrid_retrieval.py)。已有缓存通过复检就直接返回命中片段。否则执行向量和关键词召回，再合并结果。只有最高分达标且所有命中片段均为 `current` 或 `reference` 时才写入缓存。
+3. [编排客服回答](code/agents/customer_service_agent.py)。`chat()` 将本轮检索计划和索引传给检索函数，用可靠片段生成引用和回答，并返回索引及缓存调试字段。缓存保存检索命中的片段及分数，回答仍在每轮生成。
 
 ## 本地运行
 
@@ -153,7 +147,7 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"15"}`。
+- [健康检查](http://localhost:8000/health) 应返回 `status: ok`、`lesson: "16"` 和当前 `index_version`。
 - [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
 - [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
 
@@ -165,25 +159,27 @@ python code/main.py
 
 ```json
 {
-  "session_id": "demo-15",
+  "session_id": "demo-16",
   "runtime_user_id": "U1001",
   "runtime_member_level": "gold",
-  "user_message": "耳机赠品少了，包装盒也压坏了，还能处理售后吗？"
+  "user_message": "电子发票通常多久能准备好？"
 }
 ```
 
 - 看 `session_state.rag.plan` 中的 `allowed_topics`、`rewritten_query` 和 `keyword_terms`，确认检索范围与两路输入。
 - 对照 `vector_chunk_ids` 和 `keyword_chunk_ids` 看两路候选，再用 `source_scores` 和 `matched_chunk_ids` 看最终分数和通过置信度判断的片段。
-- 用 `citations[].snippet` 核对回答依据。本版提供知识库规则，实际订单的补发或退款资格需要业务核验。
+- 在同一个后端进程中连续提交两次相同请求。如果首轮缓存为空且检索结果符合缓存条件，`session_state.rag.cache.cache_hit` 会从 `false` 变成 `true`。可对照 `cache_key`、`cacheable` 和 `session_state.rag.index.version`。
+- 用 `citations[].snippet` 核对发票规则。实际订单的发票状态需要业务核验。
 
 ## 代码结构
 
 | 文件 | 职责 |
 | --- | --- |
 | `code/main.py`、`code/api/routes.py` | 启动 FastAPI 并提供健康检查、能力声明和聊天接口。 |
-| `code/agent_capabilities.json`、`code/api/schemas.py` | 声明 Hybrid RAG 能力并定义 API、检索计划和命中结构。 |
+| `code/agent_capabilities.json`、`code/api/schemas.py` | 声明索引缓存能力并定义 API、检索计划、知识索引和缓存条目。 |
 | `code/agents/customer_service_agent.py` | 编排检索、置信度判断和回答，并返回调试字段。 |
 | `code/knowledge_chunks.json`、`code/rag/knowledge_base.py` | 保存并加载带主题标签的知识片段。 |
+| `code/rag/index_cache.py` | 构建和重建知识索引，生成缓存键并判断检索结果是否可缓存。 |
 | `code/rag/planning.py`、`code/config/settings.py` | 生成检索计划并配置召回数量和置信度阈值。 |
 | `code/embeddings/client.py`、`code/rag/hybrid_retrieval.py` | 获取向量、执行两路召回并合并评分。 |
 | `code/rag/prompting.py`、`code/models/llm_client.py` | 生成引用、组装提示词并调用聊天模型。 |

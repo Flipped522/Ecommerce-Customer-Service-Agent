@@ -1,4 +1,4 @@
-"""第 15 课运行配置。"""
+"""第 16 课运行配置。"""
 
 from __future__ import annotations
 

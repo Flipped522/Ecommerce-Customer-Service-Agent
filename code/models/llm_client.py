@@ -1,4 +1,4 @@
-"""第 15 课稳定知识 RAG 回答模型适配器。"""
+"""第 16 课稳定知识 RAG 回答模型适配器。"""
 
 from __future__ import annotations
 
@@ -14,9 +14,8 @@ from config.settings import api_key_is_missing, load_course_env
 
 DEFAULT_CHAT_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_CHAT_MODEL = "Qwen/Qwen3-8B"
-CHAT_MODEL_TIMEOUT_SECONDS = 20
 MODEL_CONFIG_MISSING_ANSWER = (
-    "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成 Hybrid RAG 检索链路，"
+    "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成索引更新和 RAG 检索缓存链路，"
     "但不能把配置缺失伪装成模型回答。"
 )
 STABLE_RAG_MODEL_UNAVAILABLE_ANSWER = (
@@ -83,7 +82,7 @@ def generate_stable_rag_answer(messages: list[dict[str, str]]) -> StableRagAnswe
             f"{config.base_url}/chat/completions",
             headers={"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"},
             json={"model": config.model, "messages": messages},
-            timeout=CHAT_MODEL_TIMEOUT_SECONDS,
+            timeout=12,
         )
         response.raise_for_status()
         payload = response.json()
@@ -99,7 +98,7 @@ def generate_stable_rag_answer(messages: list[dict[str, str]]) -> StableRagAnswe
             )
         return StableRagAnswerResult(answer=answer, used_model=True, model_name=config.model)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        # 第 15 课关注 Hybrid RAG 质量，不提前引入第 21 课的错误降级策略。
+        # 第 16 课关注索引缓存边界，不提前引入第 21 课的错误降级策略。
         return StableRagAnswerResult(
             answer=STABLE_RAG_MODEL_UNAVAILABLE_ANSWER,
             used_model=False,

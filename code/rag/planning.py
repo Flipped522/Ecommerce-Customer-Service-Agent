@@ -1,6 +1,8 @@
-"""第 15 课 pre-retrieval 计划。"""
+"""第 16 课 pre-retrieval 计划。"""
 
 from __future__ import annotations
+
+import re
 
 from api.schemas import ChatRequest, Intent, KnowledgeChunk, KnowledgeTopic, RetrievalPlan, RetrievalScene
 
@@ -31,7 +33,7 @@ def classify_intent(user_message: str) -> Intent:
         return "complaint"
     if any(word in message for word in ["退款", "退货", "取消订单", "坏了", "无法开机", "质量问题", "无理由", "配件", "赠品", "包装盒"]):
         return "refund_request"
-    if any(word in message for word in ["物流", "快递", "发货", "到哪", "运单"]):
+    if any(word in message for word in ["物流", "快递", "发货", "到哪", "运单", "订单"]):
         return "order_query"
     if any(word in message for word in ["优惠", "活动", "会员价", "券", "满减", "折扣"]):
         return "promotion_consult"
@@ -46,7 +48,7 @@ def detect_scene(query: str, intent: Intent) -> RetrievalScene:
     text = normalize_query(query)
     if any(term in text for term in ["配件", "赠品", "包装盒", "退货", "退款", "无理由", "质量问题", "售后"]):
         return "after_sale"
-    if any(term in text for term in ["物流", "快递", "发货", "运单"]):
+    if any(term in text for term in ["物流", "快递", "发货", "运单", "订单"]):
         return "shipping"
     if any(term in text for term in ["优惠", "活动", "会员价", "优惠券", "满减", "叠加"]):
         return "promotion"
@@ -72,6 +74,23 @@ def keyword_terms_for_scene(query: str, scene: RetrievalScene) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
+def is_realtime_business_query(query: str) -> bool:
+    """识别必须交给后续业务事实层的实时问题。
+
+    第 16 课还不真正查询业务系统；检索入口会根据这个判断短路实时订单、物流、
+    库存和退款进度问题，既不执行知识检索，也不读取或写入 RAG 缓存。
+    """
+
+    text = normalize_query(query)
+    realtime_terms = ["我的订单", "订单到哪", "快递到哪", "物流到哪", "退款进度", "库存还有", "有没有库存", "发货了吗"]
+    if any(term in text for term in realtime_terms):
+        return True
+    # 订单号是业务实体证据；带订单号询问到哪、物流、发货或退款状态，也必须走实时事实层。
+    has_order_id = re.search(r"\bso\d{14,}-a\d+\b", text) is not None
+    asks_current_status = any(term in text for term in ["到哪", "物流", "快递", "发货", "退款状态", "退款进度"])
+    return has_order_id and asks_current_status
+
+
 def build_plan_reason(scene: RetrievalScene, allowed_topics: list[KnowledgeTopic], added_terms: list[str]) -> str:
     """生成检索计划的可读原因。"""
 
@@ -84,13 +103,13 @@ def build_plan_reason(scene: RetrievalScene, allowed_topics: list[KnowledgeTopic
         "unknown": "未知",
     }
     if scene == "unknown":
-        return f"未识别到稳定知识场景，保留全主题候选（{topic_text}），不额外补词。"
+        return f"未识别到需要收窄的知识场景，保留全主题候选（{topic_text}），不额外补词。"
 
     reason = f"识别为{scene_labels[scene]}知识场景，限制到 {topic_text} 主题"
     if added_terms:
         reason += f"，并补齐{'、'.join(added_terms)}关键词。"
     else:
-        reason += "，不额外补词，只用归一化后的用户问题生成关键词召回项。"
+        reason += "，不额外补词；关键词召回使用当前检索计划生成的 keyword_terms。"
     return reason
 
 
@@ -103,7 +122,7 @@ def pre_retrieval_plan(request: ChatRequest, intent: Intent) -> RetrievalPlan:
         "after_sale": ["after_sale"],
         "shipping": ["shipping"],
         "product": ["product", "promotion"],
-        "unknown": ["promotion", "product", "after_sale", "shipping"],
+        "unknown": ["promotion", "product", "after_sale", "shipping", "faq"],
     }
     normalized = normalize_query(request.user_message)
     added: list[str] = []
