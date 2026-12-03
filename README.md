@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 16 版。客服 Agent 用带版本的知识索引执行混合检索，为稳定规则问题提供有引用的回答，并复用符合条件的检索结果。
+当前为第 17 版。稳定规则问题通过带版本的知识索引进行混合检索。订单、物流和商品库存等实时事实通过电商后端的只读接口查询。
 
 ## 版本演进
 
@@ -126,15 +126,29 @@ if hits:
 
 在混合检索上增加带版本的内存知识索引。重建索引时清空检索缓存。实时订单、物流、库存和退款进度问题会跳过知识检索与缓存，提示需要业务工具核验。
 
+### 第 17 版 · 实时事实与业务接口
+
+Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时优先匹配请求携带的当前用户订单列表，未命中时向电商后端补查。查物流时，在确认订单后继续请求物流接口。模型根据查到的事实组织回复，本版由 Python 代码直接发起业务查询。
+
 ## 核心代码
 
-1. [构建知识索引和缓存键](code/rag/index_cache.py)。根据知识片段生成索引版本。缓存键包含索引版本、检索场景、归一化后的改写问题、允许主题和关键词。
-2. [执行检索与缓存读写](code/rag/hybrid_retrieval.py)。已有缓存通过复检就直接返回命中片段。否则执行向量和关键词召回，再合并结果。只有最高分达标且所有命中片段均为 `current` 或 `reference` 时才写入缓存。
-3. [编排客服回答](code/agents/customer_service_agent.py)。`chat()` 将本轮检索计划和索引传给检索函数，用可靠片段生成引用和回答，并返回索引及缓存调试字段。缓存保存检索命中的片段及分数，回答仍在每轮生成。
+1. [客服编排](code/agents/customer_service_agent.py) 调用事实服务处理实时请求，使用 Hybrid RAG 回答稳定规则问题。
+2. [识别查询需求](code/tools/planning.py) 提取订单号或 SKU，判断要查订单、物流还是商品。
+3. [匹配请求上下文](code/tools/runtime_context.py) 在当前用户订单列表里按订单号查找。
+4. [查询业务事实](code/services/business_facts.py) 处理订单补查、归属判断及物流和商品事实的整理。退款进度类问题在本版查询普通订单状态。
+5. [调用电商 API](code/integrations/ecommerce_client.py) 封装订单、物流及商品查询。电商后端负责访问 MySQL。
+6. [组织事实回答](code/models/answer_client.py) 将查到的事实交给模型，并在事实不可用或模型调用失败时使用预先生成的答复。
+7. [知识索引与缓存](code/rag/index_cache.py) 和 [混合检索](code/rag/hybrid_retrieval.py) 继续为稳定规则提供检索结果和引用。
 
 ## 本地运行
 
-在项目根目录打开 PowerShell。课程参考环境为 Python 3.13。
+先从原课程仓库根目录启动 MySQL 和 Java 电商后端。
+
+```powershell
+docker compose -f docker-compose.infra.yml up -d --build mysql ecommerce-service
+```
+
+再从本项目根目录启动 Agent。课程参考环境为 Python 3.13。
 
 ```powershell
 python -m pip install -r code/requirements.txt
@@ -142,44 +156,26 @@ $env:AGENT_OPENAI_API_KEY = "替换为你的模型服务 API Key"
 python code/main.py
 ```
 
-默认使用硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可通过 `AGENT_OPENAI_BASE_URL` 设置服务地址，并通过 `AGENT_OPENAI_MODEL` 和 `AGENT_EMBEDDING_MODEL` 分别设置两个模型。也可以沿用项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。请将真实 Key 保存在本地。
+默认电商后端地址为 `http://127.0.0.1:8081`，可通过 `AGENT_ECOMMERCE_BASE_URL` 配置。如果电商后端配置了自定义服务令牌，Agent 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 也要使用对应值。默认模型服务为硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可以将模型配置放在项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。
 
 ## 启动后访问链接
 
-- [课程调试后台](http://localhost:5173/) 由原课程仓库的前端提供，需要单独运行。默认连接本项目的 `http://localhost:8000`。
-- [健康检查](http://localhost:8000/health) 应返回 `status: ok`、`lesson: "16"` 和当前 `index_version`。
-- [API 文档](http://localhost:8000/docs) 可直接发送聊天请求。
-- [能力声明](http://localhost:8000/capabilities) 供调试后台显示当前课程支持的功能。
-
-如果课程后端已占用 `8000`，先停止那个后端，再运行本项目。
+- [课程调试后台](http://localhost:5173/) 由原课程仓库前端提供，默认连接端口 8000。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "17"`。
+- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
+- [电商后端健康检查](http://localhost:8081/actuator/health) 和 [电商管理后台](http://localhost:8081/admin/) 由原课程仓库提供。
 
 ## 验证聊天接口
 
-在 API 文档中展开 **POST /chat → Try it out**，提交示例请求。
-
-```json
-{
-  "session_id": "demo-16",
-  "runtime_user_id": "U1001",
-  "runtime_member_level": "gold",
-  "user_message": "电子发票通常多久能准备好？"
-}
-```
-
-- 看 `session_state.rag.plan` 中的 `allowed_topics`、`rewritten_query` 和 `keyword_terms`，确认检索范围与两路输入。
-- 对照 `vector_chunk_ids` 和 `keyword_chunk_ids` 看两路候选，再用 `source_scores` 和 `matched_chunk_ids` 看最终分数和通过置信度判断的片段。
-- 在同一个后端进程中连续提交两次相同请求。如果首轮缓存为空且检索结果符合缓存条件，`session_state.rag.cache.cache_hit` 会从 `false` 变成 `true`。可对照 `cache_key`、`cacheable` 和 `session_state.rag.index.version`。
-- 用 `citations[].snippet` 核对发票规则。实际订单的发票状态需要业务核验。
+在调试后台使用订单所属用户，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。可以在「实时事实」卡片核对订单号、用户匹配和物流状态。直接调用 `POST /chat` 时，可以查看 `session_state.business_facts` 和 `session_state.model_answer`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
 
 ## 代码结构
 
-| 文件 | 职责 |
+| 路径 | 职责 |
 | --- | --- |
-| `code/main.py`、`code/api/routes.py` | 启动 FastAPI 并提供健康检查、能力声明和聊天接口。 |
-| `code/agent_capabilities.json`、`code/api/schemas.py` | 声明索引缓存能力并定义 API、检索计划、知识索引和缓存条目。 |
-| `code/agents/customer_service_agent.py` | 编排检索、置信度判断和回答，并返回调试字段。 |
-| `code/knowledge_chunks.json`、`code/rag/knowledge_base.py` | 保存并加载带主题标签的知识片段。 |
-| `code/rag/index_cache.py` | 构建和重建知识索引，生成缓存键并判断检索结果是否可缓存。 |
-| `code/rag/planning.py`、`code/config/settings.py` | 生成检索计划并配置召回数量和置信度阈值。 |
-| `code/embeddings/client.py`、`code/rag/hybrid_retrieval.py` | 获取向量、执行两路召回并合并评分。 |
-| `code/rag/prompting.py`、`code/models/llm_client.py` | 生成引用、组装提示词并调用聊天模型。 |
+| `code/main.py`、`code/api/`、`code/config/` | 应用装配、HTTP 接口、数据结构与配置 |
+| `code/agents/`、`code/services/` | 客服编排和实时业务事实查询 |
+| `code/tools/`、`code/integrations/` | 查询需求识别、上下文处理、物流摘要和电商 API |
+| `code/models/`、`code/embeddings/`、`code/rag/` | 模型调用、向量生成、知识检索和索引缓存 |
+| `code/agent_capabilities.json`、`code/knowledge_chunks.json` | 能力声明与规则知识片段 |
+| `code/course_runtime/`、`code/requirements.txt` | 本地日志模块与 Python 依赖 |

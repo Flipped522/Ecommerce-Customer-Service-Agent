@@ -1,6 +1,6 @@
-"""第 16 课后端薄入口。
+"""第 17 课后端薄入口。
 
-具体能力已经拆进业务模块；这里只做 FastAPI 装配，并显式导出测试会用到的课程符号。
+具体能力已经拆进业务模块；这里只做 FastAPI 装配。
 """
 
 from __future__ import annotations
@@ -14,17 +14,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson16Agent
+from agents.customer_service_agent import Lesson17Agent
 from api.routes import create_router
-from api.schemas import ChatRequest, KnowledgeChunk
-from rag.index_cache import rebuild_knowledge_index, reset_index_and_cache
-from rag.knowledge_base import load_knowledge_chunks
-from rag.planning import pre_retrieval_plan
 
 
 def create_app() -> FastAPI:
-    """创建 FastAPI 应用并挂载第 16 课路由。"""
-    app = FastAPI(title="Lesson 16 Xiaozhe Agent Index Cache")
+    """创建 FastAPI 应用并挂载第 17 课路由。"""
+    app = FastAPI(title="Lesson 17 Xiaozhe Agent Realtime Business Facts")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -36,7 +32,7 @@ def create_app() -> FastAPI:
     return app
 
 
-agent = Lesson16Agent()
+agent = Lesson17Agent()
 app = create_app()
 
 

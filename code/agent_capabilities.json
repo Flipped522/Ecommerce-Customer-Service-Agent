@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-16-index-cache",
-    "number": 16,
-    "title": "大促前规则暴涨，知识库检索也开始扛不住｜索引更新与 RAG 缓存",
-    "summary": "当前版本在 Hybrid RAG 基础上增加知识索引版本、重建入口和稳定知识检索缓存，明确实时业务问题不能靠 RAG 缓存解决。"
+    "id": "lesson-17-realtime-business-facts",
+    "number": 17,
+    "title": "用户问订单物流，AI 又开始编快递状态｜实时事实与业务接口",
+    "summary": "当前版本让 Agent 识别实时业务事实，通过业务接口取回可信事实，再由真实大模型基于事实组织回答。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-16-index-cache"
+    "version": "lesson-17-realtime-business-facts"
   },
   "endpoints": {
     "health": true,
@@ -21,20 +21,17 @@
     "chat": true,
     "runtime_context": true,
     "reasoning_summary": true,
-    "reasoning_content": false,
+    "real_llm_answer": true,
+    "grounded_model_answer": true,
     "structured_intent": true,
     "basic_rag": true,
-    "document_chunking": true,
-    "vector_retrieval": true,
     "rag_citations": true,
-    "rag_quality_check": true,
-    "query_rewrite": true,
-    "reranker": true,
-    "hybrid_rag": true,
-    "keyword_retrieval": true,
-    "pre_retrieval": true,
     "rag_index_cache": true,
+    "realtime_business_facts": true,
     "tool_calls": false,
+    "tool_clarification": false,
+    "tool_observation": false,
+    "degradation": false,
     "workflow": false,
     "human_approval": false,
     "memory": false,
@@ -44,8 +41,8 @@
     "cost_summary": false
   },
   "disabled_reasons": {
-    "reasoning_content": "当前版本只展示公开 RAG 过程摘要，不展示模型隐藏推理。",
-    "tool_calls": "业务工具还没有接入，实时订单、物流、库存和退款进度不能靠知识库回答。",
+    "tool_calls": "当前展示的是业务事实状态，不展示工具执行链路。",
+    "tool_clarification": "缺参数时当前只给安全补充提示，候选澄清不在本课展开。",
     "workflow": "售后工作流还没有接入。",
     "human_approval": "HITL 人工确认还没有接入。",
     "memory": "多轮记忆还没有接入。",

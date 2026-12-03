@@ -1,4 +1,4 @@
-"""第 16 课稳定知识 RAG 回答模型适配器。"""
+"""第 17 课沿用的聊天模型适配器，用于稳定知识 RAG 回答。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import os
 
 import httpx
 
-from config.settings import api_key_is_missing, load_course_env
+from config.settings import load_course_env
 
 
 DEFAULT_CHAT_BASE_URL = "https://api.siliconflow.cn/v1"
@@ -26,7 +26,7 @@ STABLE_RAG_MODEL_UNAVAILABLE_ANSWER = (
 
 @dataclass(frozen=True)
 class ChatModelConfig:
-    """课程统一模型配置，不把环境变量读取散落到调用逻辑里。"""
+    """课程统一模型配置，不把环境变量读取散落到各个适配器。"""
 
     api_key: str
     base_url: str
@@ -52,8 +52,20 @@ class StableRagAnswerResult:
         }
 
 
+def api_key_is_missing(api_key: str | None) -> bool:
+    """识别空 Key 和课程模板里的占位 Key。"""
+
+    normalized = api_key.strip() if api_key else ""
+    return not normalized or normalized.startswith("填入") or normalized in {
+        "你的模型平台 Key",
+        "your-api-key",
+        "YOUR_API_KEY",
+        "sk-xxx",
+    }
+
+
 def load_chat_model_config() -> ChatModelConfig | None:
-    """读取聊天模型配置；配置缺失时返回 None，由上层使用确定性边界话术。"""
+    """读取聊天模型配置；配置缺失时返回 None，由上层决定是否使用确定性边界话术。"""
     load_course_env()
     api_key = os.getenv("AGENT_OPENAI_API_KEY")
     if api_key_is_missing(api_key):
@@ -98,7 +110,7 @@ def generate_stable_rag_answer(messages: list[dict[str, str]]) -> StableRagAnswe
             )
         return StableRagAnswerResult(answer=answer, used_model=True, model_name=config.model)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        # 第 16 课关注索引缓存边界，不提前引入第 21 课的错误降级策略。
+        # 第 17 课还不是错误降级课；这里只诚实标记稳定 RAG 回答模型不可用。
         return StableRagAnswerResult(
             answer=STABLE_RAG_MODEL_UNAVAILABLE_ANSWER,
             used_model=False,

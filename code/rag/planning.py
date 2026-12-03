@@ -1,4 +1,4 @@
-"""第 16 课 pre-retrieval 计划。"""
+"""第 17 课沿用的 pre-retrieval 计划。"""
 
 from __future__ import annotations
 
@@ -75,11 +75,7 @@ def keyword_terms_for_scene(query: str, scene: RetrievalScene) -> list[str]:
 
 
 def is_realtime_business_query(query: str) -> bool:
-    """识别必须交给后续业务事实层的实时问题。
-
-    第 16 课还不真正查询业务系统；检索入口会根据这个判断短路实时订单、物流、
-    库存和退款进度问题，既不执行知识检索，也不读取或写入 RAG 缓存。
-    """
+    """识别必须交给业务工具的实时问题。"""
 
     text = normalize_query(query)
     realtime_terms = ["我的订单", "订单到哪", "快递到哪", "物流到哪", "退款进度", "库存还有", "有没有库存", "发货了吗"]

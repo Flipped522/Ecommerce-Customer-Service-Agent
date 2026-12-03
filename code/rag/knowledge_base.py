@@ -1,4 +1,4 @@
-"""第 16 课知识片段读取。"""
+"""第 17 课沿用的知识片段读取。"""
 
 from __future__ import annotations
 

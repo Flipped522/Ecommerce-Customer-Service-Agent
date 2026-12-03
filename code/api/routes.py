@@ -1,4 +1,4 @@
-"""FastAPI 路由层。"""
+"""第 17 课：FastAPI 路由层。路由只负责 HTTP 边界，把 Agent 编排留给业务模块。"""
 
 from __future__ import annotations
 
@@ -6,34 +6,30 @@ from typing import Any, Callable
 
 from fastapi import APIRouter
 
-from agents.customer_service_agent import Lesson16Agent
 from api.schemas import ChatRequest, ChatResponse
 from config.settings import load_agent_capabilities
 
 
-def create_router(agent_provider: Callable[[], Lesson16Agent]) -> APIRouter:
-    """创建第 16 课路由。"""
+def create_router(agent_provider: Callable[[], Any]) -> APIRouter:
+    """创建课程 HTTP 路由，保持入口文件轻量。"""
 
     router = APIRouter()
 
     @router.get("/health")
     def health() -> dict[str, str]:
-        """返回轻量健康检查。"""
+        """返回当前课程后端健康状态。"""
 
-        from rag.index_cache import get_knowledge_index
-
-        index = get_knowledge_index()
-        return {"status": "ok", "lesson": "16", "index_version": index.version}
+        return {"status": "ok", "lesson": '17'}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
-        """返回调试后台能力声明。"""
+        """返回当前课程的能力开关。"""
 
         return load_agent_capabilities()
 
     @router.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
-        """把聊天请求交给 Agent 编排层。"""
+        """处理聊天请求并交给课程 Agent 编排。"""
 
         return agent_provider().chat(request)
 
