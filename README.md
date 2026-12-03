@@ -142,32 +142,33 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 ## 本地运行
 
-先从原课程仓库根目录启动 MySQL 和 Java 电商后端。
+在本项目根目录启动 MySQL 和 Java 电商后端。Compose 使用项目自己的 MySQL 数据卷，Java 后端会初始化课程演示数据。
 
 ```powershell
 docker compose -f docker-compose.infra.yml up -d --build mysql ecommerce-service
 ```
 
-再从本项目根目录启动 Agent。课程参考环境为 Python 3.13。
+在同一个项目根目录启动 Python Agent。课程参考环境为 Python 3.13。
 
 ```powershell
 python -m pip install -r code/requirements.txt
 $env:AGENT_OPENAI_API_KEY = "替换为你的模型服务 API Key"
+$env:NO_PROXY = "127.0.0.1,localhost"
 python code/main.py
 ```
 
-默认电商后端地址为 `http://127.0.0.1:8081`，可通过 `AGENT_ECOMMERCE_BASE_URL` 配置。如果电商后端配置了自定义服务令牌，Agent 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 也要使用对应值。默认模型服务为硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可以将模型配置放在项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。
+`NO_PROXY` 让 Python 直接访问本机服务。启动 Agent 前，可以先打开下方电商后端健康检查，确认返回 `UP`。本项目的 Compose 默认把电商后端映射到 `127.0.0.1:18081`，Python Agent 默认使用同一地址。如果在 Compose 的 `.env` 设置了 `ECOMMERCE_PORT`，请同步修改 Python 的 `AGENT_ECOMMERCE_BASE_URL`。如果 Compose 的 `.env` 设置了 `AGENT_SERVICE_AUTH_TOKEN`，Python 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 应设置成同一个值。默认模型服务为硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可以将模型配置放在项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。
 
 ## 启动后访问链接
 
-- [课程调试后台](http://localhost:5173/) 由原课程仓库前端提供，默认连接端口 8000。
+- [课程调试后台](http://localhost:5173/) 由原课程仓库的独立调试前端提供。使用该前端时，在其 `frontend/.env.local` 里把 `VITE_ECOMMERCE_BASE_URL` 指向 `http://127.0.0.1:18081`，然后重启 Vite。
 - [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "17"`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
-- [电商后端健康检查](http://localhost:8081/actuator/health) 和 [电商管理后台](http://localhost:8081/admin/) 由原课程仓库提供。
+- [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 和 [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目的 Compose 服务提供。
 
 ## 验证聊天接口
 
-在调试后台使用订单所属用户，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。可以在「实时事实」卡片核对订单号、用户匹配和物流状态。直接调用 `POST /chat` 时，可以查看 `session_state.business_facts` 和 `session_state.model_answer`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
+在调试后台选择演示用户 `U1003`，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。可以在「实时事实」卡片核对订单号、用户匹配和物流状态。直接调用 `POST /chat` 时，可以查看 `session_state.business_facts` 和 `session_state.model_answer`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
 
 ## 代码结构
 
@@ -179,3 +180,4 @@ python code/main.py
 | `code/models/`、`code/embeddings/`、`code/rag/` | 模型调用、向量生成、知识检索和索引缓存 |
 | `code/agent_capabilities.json`、`code/knowledge_chunks.json` | 能力声明与规则知识片段 |
 | `code/course_runtime/`、`code/requirements.txt` | 本地日志模块与 Python 依赖 |
+| `ecommerce-backend/`、`docker-compose.infra.yml` | Java 电商 API、管理后台源码和 MySQL 容器配置 |
