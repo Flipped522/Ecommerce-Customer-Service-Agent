@@ -1,4 +1,4 @@
-"""第 17 课后端薄入口。
+"""第 18 课后端薄入口。
 
 具体能力已经拆进业务模块；这里只做 FastAPI 装配。
 """
@@ -14,13 +14,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson17Agent
+from agents.customer_service_agent import Lesson18Agent
 from api.routes import create_router
 
 
 def create_app() -> FastAPI:
-    """创建 FastAPI 应用并挂载第 17 课路由。"""
-    app = FastAPI(title="Lesson 17 Xiaozhe Agent Realtime Business Facts")
+    """创建 FastAPI 应用并挂载第 18 课路由。"""
+    app = FastAPI(title="Lesson 18 Xiaozhe Agent Tool Calling")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -32,7 +32,7 @@ def create_app() -> FastAPI:
     return app
 
 
-agent = Lesson17Agent()
+agent = Lesson18Agent()
 app = create_app()
 
 

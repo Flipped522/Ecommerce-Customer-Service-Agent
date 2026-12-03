@@ -1,4 +1,4 @@
-"""第 17 课沿用的 Prompt 和 citations 构造。"""
+"""第 18 课沿用的 Prompt 和 citations 构造。"""
 
 from __future__ import annotations
 

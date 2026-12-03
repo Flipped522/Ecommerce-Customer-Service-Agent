@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 17 版。稳定规则问题通过带版本的知识索引进行混合检索。订单、物流和商品库存等实时事实通过电商后端的只读接口查询。
+当前为第 18 版。Agent 通过 LangChain Tool Calling 查询实时业务事实，并记录每次工具调用的参数和执行结果。稳定规则问题继续使用带版本知识索引的 Hybrid RAG。
 
 ## 版本演进
 
@@ -130,15 +130,18 @@ if hits:
 
 Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时优先匹配请求携带的当前用户订单列表，未命中时向电商后端补查。查物流时，在确认订单后继续请求物流接口。模型根据查到的事实组织回复，本版由 Python 代码直接发起业务查询。
 
+### 第 18 版 · Tool Calling
+
+实时查询进入工具调用分支后，模型根据工具契约提出工具名和参数，后端校验参数与订单归属并执行只读查询。执行结果交回模型组织回答。调试后台通过 `tool_calls` 显示 Action 和 Observation。
+
 ## 核心代码
 
-1. [客服编排](code/agents/customer_service_agent.py) 调用事实服务处理实时请求，使用 Hybrid RAG 回答稳定规则问题。
-2. [识别查询需求](code/tools/planning.py) 提取订单号或 SKU，判断要查订单、物流还是商品。
-3. [匹配请求上下文](code/tools/runtime_context.py) 在当前用户订单列表里按订单号查找。
-4. [查询业务事实](code/services/business_facts.py) 处理订单补查、归属判断及物流和商品事实的整理。退款进度类问题在本版查询普通订单状态。
-5. [调用电商 API](code/integrations/ecommerce_client.py) 封装订单、物流及商品查询。电商后端负责访问 MySQL。
-6. [组织事实回答](code/models/answer_client.py) 将查到的事实交给模型，并在事实不可用或模型调用失败时使用预先生成的答复。
-7. [知识索引与缓存](code/rag/index_cache.py) 和 [混合检索](code/rag/hybrid_retrieval.py) 继续为稳定规则提供检索结果和引用。
+1. [工具契约](code/tools/contracts.py) 声明物流、商品和退款状态工具的名称、用途和必填参数。
+2. [LangChain 工具包装](code/tools/langchain_tools.py) 将契约转成 `StructuredTool`，把模型给出的参数与本轮请求一起交给执行层。
+3. [工具执行](code/tools/tool_runtime.py) 校验工具名和参数，按 `runtime_user_id` 核对订单归属，再通过 [电商客户端](code/integrations/ecommerce_client.py) 查只读事实。退款状态分支读取订单状态。
+4. [客服编排](code/agents/customer_service_agent.py) 通过 `create_agent` 执行工具调用循环，按调用 ID 将 Action 和 Observation 配对。
+5. [响应结构](code/api/schemas.py) 定义 `tool_calls`，供调试后台显示工具名、参数和执行结果。
+6. [知识索引与缓存](code/rag/index_cache.py) 和 [混合检索](code/rag/hybrid_retrieval.py) 为稳定规则问题提供检索结果和引用。
 
 ## 本地运行
 
@@ -162,21 +165,21 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的独立调试前端提供。使用该前端时，在其 `frontend/.env.local` 里把 `VITE_ECOMMERCE_BASE_URL` 指向 `http://127.0.0.1:18081`，然后重启 Vite。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "17"`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "18"`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 和 [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目的 Compose 服务提供。
 
 ## 验证聊天接口
 
-在调试后台选择演示用户 `U1003`，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。可以在「实时事实」卡片核对订单号、用户匹配和物流状态。直接调用 `POST /chat` 时，可以查看 `session_state.business_facts` 和 `session_state.model_answer`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
+在调试后台选择演示用户 `U1003`，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。在「本轮工具调用」中查看 `get_order_logistics`、订单号和执行结果。直接调用 `POST /chat` 时，展开 `tool_calls[].action` 和 `tool_calls[].observation`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
 
 ## 代码结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `code/main.py`、`code/api/`、`code/config/` | 应用装配、HTTP 接口、数据结构与配置 |
-| `code/agents/`、`code/services/` | 客服编排和实时业务事实查询 |
-| `code/tools/`、`code/integrations/` | 查询需求识别、上下文处理、物流摘要和电商 API |
+| `code/agents/` | 客服编排、工具调用循环与稳定知识分流 |
+| `code/tools/`、`code/integrations/` | 工具契约、包装、执行、用户上下文与电商 API |
 | `code/models/`、`code/embeddings/`、`code/rag/` | 模型调用、向量生成、知识检索和索引缓存 |
 | `code/agent_capabilities.json`、`code/knowledge_chunks.json` | 能力声明与规则知识片段 |
 | `code/course_runtime/`、`code/requirements.txt` | 本地日志模块与 Python 依赖 |
