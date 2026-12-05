@@ -1,236 +1,168 @@
-"""第 18 课：Agent 编排层。每一课只在这里串起已学到的模块能力。"""
+"""第 19 课：Agent 编排层。每一课只在这里串起已学到的模块能力。"""
 
 from __future__ import annotations
 
-from course_runtime.course_logging import log_course_event, log_model_input, log_model_output, observe_chat
+from course_runtime.course_logging import log_course_event, observe_chat
 
 from typing import Any
 
-from langchain.agents import create_agent
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-
-from api.schemas import ChatRequest, ChatResponse, Citation, Intent, ToolAction, ToolCallRecord, ToolObservation
-from models.llm_client import create_tool_calling_model, generate_stable_rag_answer
+from api.schemas import *
+from config.settings import load_course_env
+from models.answer_client import compose_grounded_answer
+from models.llm_client import generate_stable_rag_answer
 from rag.hybrid_retrieval import is_low_confidence, retrieve_knowledge
 from rag.index_cache import get_knowledge_index
 from rag.planning import classify_intent as classify_rag_intent
 from rag.planning import pre_retrieval_plan
 from rag.prompting import build_citations, render_rag_messages
-from tools.contracts import TOOL_SPECS
-from tools.langchain_tools import build_langchain_tools, tool_action_reason
-from tools.planning import classify_intent, extract_order_id
-from tools.runtime_context import public_runtime_context
+from tools.runtime_context import *
+from tools.contracts import *
+from tools.planning import *
+from tools.tool_runtime import *
+from models.clarification_planner import ClarificationPlannerModelClient
 
 
-def build_answer(intent: Intent, action: ToolAction | None, observation: ToolObservation | None) -> str:
+def is_stable_knowledge_request(user_message: str) -> bool:
+    """识别不需要实时业务工具的稳定知识问题。"""
+    stable_terms = ["活动", "优惠", "券", "满减", "折扣", "叠加", "售后规则", "发货规则"]
+    realtime_terms = ["订单", "物流", "快递", "退款进度", "库存", "价格", "多少钱"]
+    return any(term in user_message for term in stable_terms) and not any(term in user_message for term in realtime_terms)
+
+
+def run_stable_rag(request: ChatRequest) -> tuple[str, Intent, list[Citation], dict[str, Any]]:
+    """稳定知识问题继续走 RAG，不进入工具澄清模型。"""
+    intent = classify_rag_intent(request.user_message)
+    plan = pre_retrieval_plan(request, intent)
+    index = get_knowledge_index()
+    hits, retrieval_debug = retrieve_knowledge(plan, index)
+    log_course_event("RAG_RETRIEVED", "稳定知识检索完成", teaching=True, candidate_count=len(hits))
+    reliable_hits = [] if is_low_confidence(hits) else hits
+    citations = build_citations(reliable_hits)
+    if reliable_hits:
+        model_answer = generate_stable_rag_answer(render_rag_messages(request, plan, reliable_hits, index))
+        answer = model_answer.answer
+        model_answer_state = model_answer.model_dump()
+    else:
+        answer = "这个问题没有找到足够可靠的小哲电商规则依据，不能直接给出结论。"
+        model_answer_state = {
+            "used_model": False,
+            "model_name": None,
+            "fallback_reason": "low_confidence_no_model_answer",
+            "source": "stable_rag_guardrail",
+        }
+    return answer, intent, citations, {
+        "mode": "hybrid_rag_with_index_cache",
+        "index_version": index.version,
+        "plan": plan.model_dump(),
+        "retrieved_count": len(hits),
+        "citation_count": len(citations),
+        "low_confidence": not bool(reliable_hits),
+        "retrieval_debug": retrieval_debug,
+        "model_answer": model_answer_state,
+    }
+
+
+def build_answer(intent: Intent, clarification: ClarificationRequest | None, observation: ToolObservation | None) -> str:
     """根据澄清状态或工具结果组织用户可读回答。"""
-    if action is None:
-        if intent in {"order_query", "refund_status_query"}:
-            return "我需要订单号才能查询订单、物流或退款进度。"
-        return "我没有识别到需要调用的实时业务工具。"
-    if observation is None:
-        return "工具没有返回可用结果。"
-    if observation.status == "success":
+    if clarification:
+        if clarification.candidates:
+            choices = "；".join(f"{candidate.value}（{candidate.hint}）" for candidate in clarification.candidates)
+            return f"{clarification.message} 我看到你名下有这些候选订单：{choices}。"
+        return f"{clarification.message} 我现在没有足够信息调用工具。"
+    if observation and observation.status == "success":
         return f"我通过工具查到：{observation.summary}"
-    return f"这次工具没有查到可用事实：{observation.summary}"
-
-
-def should_route_to_realtime_tool(intent: Intent, user_message: str) -> bool:
-    """区分实时事实查询和稳定知识查询，避免 Tool Calling 吃掉 RAG 场景。"""
+    if observation:
+        return f"这次工具没有查到可用事实：{observation.summary}"
     if intent in {"order_query", "refund_status_query"}:
-        return True
-    if intent != "product_consult":
-        return False
-    realtime_product_terms = ["库存", "价格", "多少钱", "还有货", "有没有货"]
-    stable_policy_terms = ["活动", "优惠", "券", "满减", "折扣", "叠加"]
-    return any(term in user_message for term in realtime_product_terms) and not any(
-        term in user_message for term in stable_policy_terms
-    )
+        return "我需要订单号才能查询实时订单事实。"
+    return "我没有识别到需要调用的实时业务工具。"
 
+class Lesson19Agent:
+    """LLM 澄清规划版 Agent。"""
 
-class Lesson18Agent:
-    """基础 Tool Calling 版 Agent。"""
-
-    def __init__(self) -> None:
+    def __init__(self, *, planner_client: Any | None = None) -> None:
+        """执行 __init__ 对应的课程逻辑。"""
         self._message_count_by_session: dict[str, int] = {}
-
-    def _run_langchain_tool_calling(
-        self,
-        request: ChatRequest,
-        intent: Intent,
-    ) -> tuple[str, list[ToolCallRecord], dict[str, Any]]:
-        """用 LangChain create_agent 执行本课的工具调用闭环。
-
-        课程重点：LangChain 负责生成 AIMessage.tool_calls、执行 StructuredTool，
-        并产生 ToolMessage。下面返回的 tool_calls 是调试后台观察格式，
-        是从 LangChain 消息整理出来的，不是 LangChain 原生响应对象。
-        """
-        tools = build_langchain_tools(request)
-        model = create_tool_calling_model()
-        system_prompt = (
-            "你是小哲电商公司的客服 Agent。需要实时订单、物流、商品或退款事实时，"
-            "必须优先调用给定工具确认事实。不要编造物流、库存或退款状态。"
-            "工具执行前后都由后端校验参数和当前用户身份。"
-        )
-        langchain_agent = create_agent(
-            model=model,
-            tools=tools,
-            system_prompt=system_prompt,
-        )
-        log_course_event("AGENT_CREATED", "LangChain Agent 已绑定本课工具", teaching=True, available_tools=[tool.name for tool in tools])
-        model_label = self._model_label(model)
-        log_model_input(
-            model=model_label,
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": request.user_message}],
-            prompt_source="Lesson18Agent._run_langchain_tool_calling",
-        )
-        result = langchain_agent.invoke(
-            {"messages": [{"role": "user", "content": request.user_message}]},
-            # 单轮工具调用只需要 用户消息 -> tool call -> observation -> 最终回答；仍设置上限防止循环。
-            config={"recursion_limit": 4},
-        )
-        log_course_event("AGENT_INVOKED", "LangChain 工具调用循环执行完成", teaching=True, message_count=len(result["messages"]))
-        messages = result["messages"]
-        final_answer = next(
-            (str(message.content) for message in reversed(messages) if isinstance(message, AIMessage) and message.content),
-            build_answer(intent, None, None),
-        )
-        log_model_output(model=model_label, content=final_answer)
-        # 调试后台适配层：把 LangChain 原始消息整理成前端容易展示的 Action / Observation。
-        # 生产系统可以选择记录 LangChain messages、Trace、审计日志或 LangSmith，不必照搬这个结构。
-        tool_calls = self._tool_calls_from_langchain_messages(messages)
-        log_course_event("TOOL_OBSERVED", "Action 与 Observation 已配对", teaching=True, tool_names=[record.action.tool_name for record in tool_calls], call_count=len(tool_calls))
-        langchain_state = {
-            "model": model_label,
-            "create_agent": True,
-            "available_tools": [tool.name for tool in tools],
-            "message_types": [message.__class__.__name__ for message in messages],
-        }
-        return final_answer, tool_calls, langchain_state
-
-    @staticmethod
-    def _model_label(model: BaseChatModel) -> str:
-        """返回公开可展示的模型名称，不包含 Key 或私有配置。"""
-        for attr in ("model_name", "model"):
-            value = getattr(model, attr, None)
-            if value:
-                return str(value)
-        return model.__class__.__name__
-
-    def _tool_calls_from_langchain_messages(self, messages: list[BaseMessage]) -> list[ToolCallRecord]:
-        """把 LangChain AIMessage / ToolMessage 转成本课调试后台的 tool_calls。
-
-        这是课程观察台适配层：AIMessage.tool_calls 提供 action，ToolMessage.content
-        提供 observation；本函数把它们配对成 ToolCallRecord，方便前端和学习者
-        验证工具是否真的被调用。它不是生产系统使用 LangChain 的必需模板。
-        """
-        records: list[ToolCallRecord] = []
-        observations_by_id: dict[str, ToolObservation] = {}
-        for message in messages:
-            if not isinstance(message, ToolMessage):
-                continue
-            try:
-                observations_by_id[str(message.tool_call_id)] = ToolObservation.model_validate_json(str(message.content))
-            except Exception:
-                continue
-
-        for message in messages:
-            if not isinstance(message, AIMessage):
-                continue
-            for tool_call in message.tool_calls:
-                tool_name = str(tool_call["name"])
-                observation = observations_by_id.get(str(tool_call["id"]))
-                if observation is None:
-                    continue
-                records.append(
-                    ToolCallRecord(
-                        action=ToolAction(
-                            tool_name=tool_name,
-                            arguments=dict(tool_call.get("args") or {}),
-                            reason=tool_action_reason(tool_name),
-                        ),
-                        observation=observation,
-                    )
-                )
-        return records
-
-    def _run_stable_rag(self, request: ChatRequest) -> tuple[str, Intent, list[Citation], dict[str, Any]]:
-        """稳定规则和政策问题继续沿用 Hybrid RAG，不交给实时工具猜。"""
-        intent = classify_rag_intent(request.user_message)
-        plan = pre_retrieval_plan(request, intent)
-        index = get_knowledge_index()
-        hits, retrieval_debug = retrieve_knowledge(plan, index)
-        log_course_event("RAG_RETRIEVED", "稳定知识检索完成", teaching=True, candidate_count=len(hits))
-        reliable_hits = [] if is_low_confidence(hits) else hits
-        citations = build_citations(reliable_hits)
-        if reliable_hits:
-            model_answer = generate_stable_rag_answer(render_rag_messages(request, plan, reliable_hits, index))
-            answer = model_answer.answer
-            model_answer_state = model_answer.model_dump()
-        else:
-            answer = "这个问题没有找到足够可靠的小哲电商规则依据，不能直接给出结论。"
-            model_answer_state = {
-                "used_model": False,
-                "model_name": None,
-                "fallback_reason": "low_confidence_no_model_answer",
-                "source": "stable_rag_guardrail",
-            }
-        rag_state = {
-            "mode": "hybrid_rag_with_index_cache",
-            "index_version": index.version,
-            "plan": plan.model_dump(),
-            "retrieved_count": len(hits),
-            "citation_count": len(citations),
-            "low_confidence": not bool(reliable_hits),
-            "retrieval_debug": retrieval_debug,
-            "model_answer": model_answer_state,
-        }
-        return answer, intent, citations, rag_state
+        self._planner_client = planner_client or ClarificationPlannerModelClient()
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
         """处理聊天请求并交给课程 Agent 编排。"""
+        load_course_env()
         self._message_count_by_session[request.session_id] = self._message_count_by_session.get(request.session_id, 0) + 1
         message_count = self._message_count_by_session[request.session_id]
-        intent = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "已识别本轮意图", teaching=True, intent=intent)
-        rag_state: dict[str, Any] | None = None
-        citations: list[Citation] = []
-        if intent in {"order_query", "refund_status_query"} and not extract_order_id(request.user_message):
-            answer = build_answer(intent, None, None)
-            tool_calls = []
-            langchain_state = {
-                "create_agent": False,
-                "skip_reason": "missing_required_order_id",
-                "available_tools": [spec.name for spec in TOOL_SPECS.values()],
-                "message_types": [],
-            }
-        else:
-            should_use_realtime_tool = should_route_to_realtime_tool(intent, request.user_message)
-            log_course_event("ROUTE_SELECTED", "已选择实时工具或稳定知识路径", teaching=True, route="tool" if should_use_realtime_tool else "rag")
-            if should_use_realtime_tool:
-                answer, tool_calls, langchain_state = self._run_langchain_tool_calling(request, intent)
-            else:
-                answer, intent, citations, rag_state = self._run_stable_rag(request)
-                tool_calls = []
-                langchain_state = {
-                    "create_agent": False,
-                    "skip_reason": "stable_knowledge_routed_to_rag",
-                    "available_tools": [spec.name for spec in TOOL_SPECS.values()],
-                    "message_types": [],
-                }
-        planned_action = tool_calls[0].action if tool_calls else None
-        observation = tool_calls[0].observation if tool_calls else None
+        if is_stable_knowledge_request(request.user_message):
+            answer, intent, citations, rag_state = run_stable_rag(request)
+            return ChatResponse(
+                session_id=request.session_id,
+                answer=answer,
+                intent=intent,
+                citations=citations,
+                tool_calls=[],
+                clarification=None,
+                reasoning_summary=[
+                    "稳定知识问题沿用 Hybrid RAG 和 citations。",
+                    "第 19 课新增的 LLM 澄清规划只接管实时业务工具参数。",
+                    "活动规则不需要为了展示 Tool Clarification 而绕进工具路径。",
+                ],
+                session_state={
+                    "agent_version": "lesson-19-tool-clarification",
+                    "message_count": message_count,
+                    "runtime_context": {
+                        "user_id": request.runtime_user_id,
+                        "nickname": request.runtime_nickname,
+                        "member_level": request.runtime_member_level,
+                        "risk_level": request.runtime_risk_level,
+                        "page_context": public_runtime_context(request),
+                    },
+                    "rag": rag_state,
+                    "model_answer": rag_state["model_answer"],
+                    "tool_calling": {
+                        "clarification_plan": None,
+                        "clarification": None,
+                        "planned_action": None,
+                        "observation": None,
+                        "skip_reason": "stable_knowledge_routed_to_rag",
+                    },
+                    "next_gap": "工具能做前后澄清，但成功工具结果还没有做统一 ToolResult 与 Observation 压缩。",
+                },
+            )
+        try:
+            clarification_plan = enrich_plan_with_runtime_context(
+                request,
+                self._planner_client.plan_clarification(request, TOOL_SPECS),
+            )
+            log_course_event("CLARIFICATION_PLANNED", "模型已生成工具澄清计划", teaching=True, intent=clarification_plan.intent, tool_name=clarification_plan.tool_name, missing_required=clarification_plan.missing_required)
+        except Exception as exc:
+            return self._build_planner_error_response(request, message_count, exc)
 
-        reasoning_summary = [
-            "Agent 使用 LangChain create_agent 接收本轮候选工具。",
-            "LangChain 只生成工具名和参数，当前用户身份仍来自 runtime_user_id。",
-            "后端工具执行层完成参数校验、订单归属校验，并把结果作为 Observation 返回。",
-            "tool_calls 是调试后台为了观察 Action / Observation 整理出的课程视图，不是 LangChain 原生格式。",
-        ]
+        clarification = pre_tool_clarification(request, clarification_plan)
+        action = None if clarification else plan_tool_action(clarification_plan)
+        log_course_event("TOOL_PRECHECK", "工具调用前澄清与动作规划完成", teaching=True, needs_clarification=clarification is not None, tool_name=getattr(action, "tool_name", None))
+        observation = execute_tool_action(action, request) if action else None
+        if observation:
+            log_course_event("TOOL_OBSERVATION", "工具执行结果已转为 Observation", teaching=True, tool_name=action.tool_name, status=observation.status, observation_summary=observation.summary)
+        if not clarification:
+            clarification = post_tool_clarification(action, observation)
+            log_course_event("TOOL_POSTCHECK", "工具调用后澄清判断完成", teaching=True, needs_clarification=clarification is not None)
+        tool_calls = [ToolCallRecord(action=action, observation=observation)] if action and observation else []
+        deterministic_answer = build_answer(clarification_plan.intent, clarification, observation)
+        model_answer = compose_grounded_answer(
+            user_message=request.user_message,
+            deterministic_answer=deterministic_answer,
+            facts={
+                "clarification_plan": clarification_plan,
+                "clarification": clarification,
+                "planned_action": action,
+                "observation": observation,
+                "runtime_context": public_runtime_context(request),
+            },
+            skip_model=clarification is not None,
+            skip_reason="clarification_required",
+        )
+
         session_state = {
-            "agent_version": "lesson-18-tool-calling",
+            "agent_version": "lesson-19-tool-clarification",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -240,22 +172,96 @@ class Lesson18Agent:
                 "page_context": public_runtime_context(request),
             },
             "tool_calling": {
-                # 这些字段给调试后台展示本轮工具候选、动作和 Observation。
-                # 它们帮助学习者观察链路，不代表用户端或生产 API 必须暴露同样结构。
                 "available_tools": [spec.model_dump() for spec in TOOL_SPECS.values()],
-                "planned_action": planned_action.model_dump() if planned_action else None,
+                "clarification_plan": clarification_plan.model_dump(),
+                "clarification": clarification.model_dump() if clarification else None,
+                "planned_action": action.model_dump() if action else None,
                 "observation": observation.model_dump() if observation else None,
-                "langchain": langchain_state,
+                "post_tool_clarification": (
+                    clarification.model_dump()
+                    if action and action.tool_name == "search_current_user_orders" and clarification
+                    else None
+                ),
             },
-            "rag": rag_state,
-            "next_gap": "工具能执行了，但用户没给订单号或出现多个候选订单时，Agent 还缺少工具调用前澄清。",
+            "model_answer": model_answer.model_dump(),
+            "next_gap": "工具能做前后澄清，但成功工具结果还没有做统一 ToolResult 与 Observation 压缩。",
         }
         return ChatResponse(
             session_id=request.session_id,
-            answer=answer,
-            intent=intent,
-            citations=citations,
+            answer=model_answer.answer,
+            intent=clarification_plan.intent,
+            citations=[],
             tool_calls=tool_calls,
-            reasoning_summary=reasoning_summary,
+            clarification=clarification,
+            reasoning_summary=[
+                f"LLM 先输出 ClarificationPlan：intent={clarification_plan.intent}，tool={clarification_plan.tool_name or 'none'}。",
+                "后端按 ToolSpec 重新计算缺失字段，模型输出不能绕过必填参数校验。",
+                "如果候选查询返回多笔订单，仍然让用户确认，不能让 LLM 自动选择目标订单。",
+            ],
             session_state=session_state,
         )
+
+    def _build_planner_error_response(
+        self,
+        request: ChatRequest,
+        message_count: int,
+        error: Exception,
+    ) -> ChatResponse:
+        """构造澄清规划失败时的安全响应。"""
+        session_state = {
+            "agent_version": "lesson-19-tool-clarification",
+            "message_count": message_count,
+            "runtime_context": {
+                "user_id": request.runtime_user_id,
+                "nickname": request.runtime_nickname,
+                "member_level": request.runtime_member_level,
+                "risk_level": request.runtime_risk_level,
+                "page_context": public_runtime_context(request),
+            },
+            "tool_calling": {
+                "available_tools": [spec.model_dump() for spec in TOOL_SPECS.values()],
+                "clarification_plan": None,
+                "clarification": None,
+                "planned_action": None,
+                "observation": None,
+                "post_tool_clarification": None,
+                "planner_error": {
+                    "source": "llm",
+                    "fallback": "disabled",
+                    "message": str(error),
+                },
+            },
+            "model_answer": {
+                "used_model": False,
+                "model_name": None,
+                "fallback_reason": "planner_unavailable",
+                "source": "clarification_planner_error",
+            },
+            "next_gap": "模型规划不可用时，本课不会回退到规则抽取；后续课程再引入降级和治理。",
+        }
+        return ChatResponse(
+            session_id=request.session_id,
+            answer="当前 LLM 澄清规划不可用，系统没有回退到本地规则，也不会在参数不明时调用工具。请检查模型配置后重试。",
+            intent="unknown",
+            citations=[],
+            tool_calls=[],
+            clarification=None,
+            reasoning_summary=[
+                "第 19 课现在要求 LLM 先生成 ClarificationPlan。",
+                "本轮模型规划失败，因此没有生成 Tool Action，也没有调用业务工具。",
+                "这里刻意不回退到旧规则路径，避免把“模型澄清机制”讲成规则兜底。",
+            ],
+            session_state=session_state,
+        )
+
+def health() -> dict[str, str]:
+    """返回当前课程后端健康状态。"""
+    return {"status": "ok", "lesson": "19"}
+
+def capabilities() -> dict[str, Any]:
+    """返回当前课程的能力开关。"""
+    return load_agent_capabilities()
+
+def chat(request: ChatRequest) -> ChatResponse:
+    """处理聊天请求并交给课程 Agent 编排。"""
+    return agent.chat(request)

@@ -1,4 +1,4 @@
-"""第 18 课沿用的知识片段读取。"""
+"""沿用前序稳定知识 RAG 的知识片段读取。"""
 
 from __future__ import annotations
 

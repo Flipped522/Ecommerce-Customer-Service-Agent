@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-18-tool-calling",
-    "number": 18,
-    "title": "给 Agent 一套工具箱，但参数和身份不能乱来｜Tool Calling",
-    "summary": "当前版本把订单物流、商品库存和退款进度查询包装成只读工具，返回 Action / Observation 和 tool_calls。"
+    "id": "lesson-19-tool-clarification",
+    "number": 19,
+    "title": "用户没说订单号，AI 别装懂｜澄清机制",
+    "summary": "当前版本先让 LLM 输出澄清规划，再由后端按 ToolSpec 和当前用户事实校验；工具结果可用时，最终回复由真实大模型基于 Observation 生成。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-18-tool-calling"
+    "version": "lesson-19-tool-clarification"
   },
   "endpoints": {
     "health": true,
@@ -21,13 +21,15 @@
     "chat": true,
     "runtime_context": true,
     "reasoning_summary": true,
+    "real_llm_answer": true,
+    "grounded_model_answer": true,
     "structured_intent": true,
     "rag_citations": true,
     "rag_index_cache": true,
     "realtime_business_facts": true,
     "tool_calls": true,
     "tool_schema": true,
-    "tool_clarification": false,
+    "tool_clarification": true,
     "tool_observation": false,
     "degradation": false,
     "workflow": false,
@@ -39,8 +41,8 @@
     "cost_summary": false
   },
   "disabled_reasons": {
-    "tool_clarification": "当前版本只做参数抽取和工具执行，缺参数澄清在第 19 课出现。",
-    "tool_observation": "当前 Observation 还没有做 ToolResult 压缩和 next_action。",
+    "tool_observation": "当前还没有压缩 ToolResult，也没有 next_action。",
+    "degradation": "工具错误分类和降级在第 21 课出现。",
     "workflow": "售后工作流还没有接入。",
     "human_approval": "HITL 人工确认还没有接入。",
     "memory": "多轮记忆还没有接入。",

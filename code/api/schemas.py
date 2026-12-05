@@ -1,4 +1,4 @@
-"""第 18 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
+"""第 19 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
 
 from __future__ import annotations
 
@@ -45,34 +45,51 @@ class ToolSpec(BaseModel):
     parameters_schema: dict[str, str]
 
 class ToolAction(BaseModel):
-    """调试后台观察结构：展示 LangChain 本轮选择的工具名、参数和选择原因。
-
-    课程重点：这不是 LangChain Tool Calling 的必需业务模型，而是本课为了让学习者
-    在调试后台看清 Action / Observation 过程额外整理出的公开视图。
-    """
+    """ToolAction 课程对象，承载本课逐步长出的 Agent 能力。"""
     tool_name: str
     arguments: dict[str, Any]
     reason: str
 
 class ToolObservation(BaseModel):
-    """调试后台观察结构：展示后端受控工具返回给 LangChain 的观察结果。
-
-    生产项目可以用审计日志、Trace 或 LangSmith 等方式记录同类信息；
-    本课把它放进响应体，是为了验证工具到底查到了什么。
-    """
+    """ToolObservation 课程对象，承载本课逐步长出的 Agent 能力。"""
     tool_name: str
     status: ToolStatus
     summary: str
     data: dict[str, Any] = Field(default_factory=dict)
 
 class ToolCallRecord(BaseModel):
-    """调试后台观察结构：把一次工具调用整理成 action + observation。
-
-    它是前端观察台和课程验收用的适配格式，不代表生产系统必须按这个结构封装
-    LangChain 的 AIMessage / ToolMessage。
-    """
+    """ToolCallRecord 课程对象，承载本课逐步长出的 Agent 能力。"""
     action: ToolAction
     observation: ToolObservation
+
+class ClarificationCandidate(BaseModel):
+    """ClarificationCandidate 课程对象，承载本课逐步长出的 Agent 能力。"""
+    value: str
+    label: str
+    hint: str
+
+class ClarificationRequest(BaseModel):
+    """ClarificationRequest 课程对象，承载本课逐步长出的 Agent 能力。"""
+    clarification_field: str
+    message: str
+    candidates: list[ClarificationCandidate] = Field(default_factory=list)
+
+class ClarificationPlan(BaseModel):
+    """LLM 输出的澄清规划草案。
+
+    课程重点：模型负责理解用户话术、抽取字段和提出澄清问题；
+    后端仍要用 ToolSpec、当前用户和业务工具结果做硬校验。
+    """
+
+    intent: Intent
+    tool_name: str | None = None
+    known_arguments: dict[str, Any] = Field(default_factory=dict)
+    missing_required: list[str] = Field(default_factory=list)
+    clarification_question: str | None = None
+    confidence: float = 0.7
+    reason: str = "LLM 规划澄清和工具候选。"
+    source: Literal["llm"] = "llm"
+    model_name: str | None = None
 
 class Citation(BaseModel):
     """Citation 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -129,15 +146,12 @@ class RetrievalCacheEntry(BaseModel):
     retrieval_debug: dict[str, Any]
 
 class ChatResponse(BaseModel):
-    """聊天响应。
-
-    `tool_calls` 字段服务课程调试后台，用来观察本轮实时事实是否真的走了工具；
-    它不是用户聊天所必需的字段，也不是 LangChain 原生消息格式。
-    """
+    """ChatResponse 课程对象，承载本课逐步长出的 Agent 能力。"""
     session_id: str
     answer: str
     intent: Intent
     citations: list[Citation]
     tool_calls: list[ToolCallRecord]
+    clarification: ClarificationRequest | None = None
     reasoning_summary: list[str]
     session_state: dict[str, Any]

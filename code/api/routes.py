@@ -1,4 +1,4 @@
-"""第 18 课：FastAPI 路由层。路由只负责 HTTP 边界，把 Agent 编排留给业务模块。"""
+"""第 19 课：FastAPI 路由层。路由只负责 HTTP 边界，把 Agent 编排留给业务模块。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def create_router(agent_provider: Callable[[], Any]) -> APIRouter:
     def health() -> dict[str, str]:
         """返回当前课程后端健康状态。"""
 
-        return {"status": "ok", "lesson": '18'}
+        return {"status": "ok", "lesson": '19'}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:

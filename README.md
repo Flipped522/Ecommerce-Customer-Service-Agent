@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 18 版。Agent 通过 LangChain Tool Calling 查询实时业务事实，并记录每次工具调用的参数和执行结果。稳定规则问题继续使用带版本知识索引的 Hybrid RAG。
+当前为第 19 版，支持工具调用前的缺参澄清和候选查询后的订单确认。模型先生成 `ClarificationPlan`，后端校验参数并尝试用运行时订单上下文补参，再决定追问或执行只读工具。稳定规则问题继续使用带版本知识索引的 Hybrid RAG。
 
 ## 版本演进
 
@@ -134,14 +134,40 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 实时查询进入工具调用分支后，模型根据工具契约提出工具名和参数，后端校验参数与订单归属并执行只读查询。执行结果交回模型组织回答。调试后台通过 `tool_calls` 显示 Action 和 Observation。
 
+### 第 19 版 · 澄清机制
+
+用户没有提供订单号时，模型先识别目标工具与缺失参数。后端按工具契约重新计算必填字段，并优先用当前页面关联订单补齐订单号；页面没有关联订单、当前请求的订单上下文只有一笔时，可以使用那笔订单。仍缺参数时返回结构化追问。用户提供月份时，先筛选当前用户订单候选，多笔候选交给用户确认。
+
+这一版将工具流程拆为 `ClarificationPlan → 后端校验 → ToolAction → ToolObservation`，便于观察澄清发生的位置。需要澄清时保留确定性问题，具备工具结果后由模型基于事实组织回复。规划模型失败时，本轮停止生成工具动作并返回失败说明。
+
 ## 核心代码
 
-1. [工具契约](code/tools/contracts.py) 声明物流、商品和退款状态工具的名称、用途和必填参数。
-2. [LangChain 工具包装](code/tools/langchain_tools.py) 将契约转成 `StructuredTool`，把模型给出的参数与本轮请求一起交给执行层。
-3. [工具执行](code/tools/tool_runtime.py) 校验工具名和参数，按 `runtime_user_id` 核对订单归属，再通过 [电商客户端](code/integrations/ecommerce_client.py) 查只读事实。退款状态分支读取订单状态。
-4. [客服编排](code/agents/customer_service_agent.py) 通过 `create_agent` 执行工具调用循环，按调用 ID 将 Action 和 Observation 配对。
-5. [响应结构](code/api/schemas.py) 定义 `tool_calls`，供调试后台显示工具名、参数和执行结果。
-6. [知识索引与缓存](code/rag/index_cache.py) 和 [混合检索](code/rag/hybrid_retrieval.py) 为稳定规则问题提供检索结果和引用。
+| 文件 | 核心逻辑与解决的问题 |
+| --- | --- |
+| [响应结构](code/api/schemas.py) | 定义 `ClarificationPlan`、`ClarificationRequest`、`ClarificationCandidate`，将计划、追问和候选表达为可校验的数据，响应通过 `clarification` 返回追问。 |
+| [澄清规划](code/models/clarification_planner.py) | 将用户消息、工具契约和商品目录交给真实模型，输出候选工具、已知参数、缺失字段和追问草案。模型身份参数由后端过滤。 |
+| [工具契约](code/tools/contracts.py) | 声明物流、库存、退款进度和按月份筛选订单的工具及必填参数，为后端检查提供依据。 |
+| [规划校验与澄清](code/tools/planning.py) | `build_validated_clarification_plan()` 过滤工具名和参数并重算缺参，`enrich_plan_with_runtime_context()` 补齐有依据的订单号，`pre_tool_clarification()` 和 `post_tool_clarification()` 分别处理缺参及多个订单候选。 |
+| [运行时上下文](code/tools/runtime_context.py) | 读取业务后端按当前用户提供的订单，提取订单号、月份和商品摘要，构造候选项，并标记订单列表是否被截断。 |
+| [工具执行](code/tools/tool_runtime.py) | 参数齐全后执行只读工具。月份查询筛选本轮 `currentUserOrders`，具体订单和物流可经电商客户端读取，结果返回为 `ToolObservation`。 |
+| [电商客户端](code/integrations/ecommerce_client.py) | 读取真实订单、物流和商品数据，向业务 API 传递运行时用户身份，检查返回订单的用户归属，并整理商品目录。 |
+| [客服编排](code/agents/customer_service_agent.py) | 串起模型规划、上下文补参、工具前澄清、执行、工具后澄清与最终回答，返回 `tool_calls` 和 `session_state.tool_calling` 供观察。 |
+| [事实回答](code/models/answer_client.py) | `compose_grounded_answer()` 基于计划、动作和 Observation 生成自然语言，需要澄清时直接保留追问，回答模型失败时使用确定性话术。 |
+| [知识索引与缓存](code/rag/index_cache.py)、[混合检索](code/rag/hybrid_retrieval.py) | 稳定规则继续走 Hybrid RAG，可靠片段用于模型回答与 `citations`。 |
+
+实时工具请求的执行顺序如下。
+
+```text
+POST /chat
+  → 模型生成 ClarificationPlan
+  → 校验模型参数，并尝试从运行时上下文补齐订单号
+  → 缺少必填参数时返回 clarification
+  → 参数齐全时生成 ToolAction，执行工具取得 Observation
+  → 查询到多笔订单候选时返回 clarification 和本轮 tool_calls
+  → 根据已有事实组织回答
+```
+
+`search_current_user_orders` 默认筛选请求中的订单上下文。`search_current_user_orders_in_business_backend()` 展示了实时业务查询封装，默认流程使用上下文筛选。若 `currentUserOrdersTruncated` 为 `true`，候选结果仅覆盖已加载窗口。
 
 ## 本地运行
 
@@ -165,21 +191,31 @@ python code/main.py
 ## 启动后访问链接
 
 - [课程调试后台](http://localhost:5173/) 由原课程仓库的独立调试前端提供。使用该前端时，在其 `frontend/.env.local` 里把 `VITE_ECOMMERCE_BASE_URL` 指向 `http://127.0.0.1:18081`，然后重启 Vite。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "18"`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "19"`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 和 [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目的 Compose 服务提供。
 
 ## 验证聊天接口
 
-在调试后台选择演示用户 `U1003`，发送例如「帮我查一下 SO20260423100000007-a1000007 的物流」，并根据本地数据替换订单号。在「本轮工具调用」中查看 `get_order_logistics`、订单号和执行结果。直接调用 `POST /chat` 时，展开 `tool_calls[].action` 和 `tool_calls[].observation`。用「电子发票通常多久能准备好？」可以观察稳定知识的 `citations` 和检索缓存。
+在调试后台选择一个已加载真实订单上下文的演示用户，再观察以下场景。订单号和月份以本地用户数据为准。
+
+| 输入场景 | 观察结果 |
+| --- | --- |
+| 「我的物流到哪了？」且上下文无法补齐订单号 | 返回 `clarification.clarification_field = "order_id"`，本轮 `tool_calls` 为空。 |
+| 在订单详情页问「我的物流到哪了？」 | 若请求带有 `relatedOrderNo`，计划可用该订单号补参，随后执行物流查询。 |
+| 「查一下我 6 月那笔订单」且有多笔对应候选 | 执行 `search_current_user_orders`，保留候选查询的 `tool_calls`，返回候选供用户确认。 |
+| 用户明确给出自己订单的订单号 | 物流或退款进度工具收到明确的 `order_id`，响应记录动作和执行结果。 |
+| 「618 活动优惠券可以叠加吗？」 | 稳定知识路径检索规则，可靠命中通过 `citations` 返回。 |
+
+重点展开 `session_state.tool_calling.clarification_plan` 的 `tool_name`、`known_arguments` 和 `missing_required`，再对照 `clarification` 与 `tool_calls`。直接调用 `POST /chat` 时，可通过 `runtime_context` 传递订单页关联信息与当前用户订单候选；候选由业务后端按登录用户准备。
 
 ## 代码结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `code/main.py`、`code/api/`、`code/config/` | 应用装配、HTTP 接口、数据结构与配置 |
-| `code/agents/` | 客服编排、工具调用循环与稳定知识分流 |
-| `code/tools/`、`code/integrations/` | 工具契约、包装、执行、用户上下文与电商 API |
+| `code/agents/` | 客服编排、工具前后澄清与稳定知识分流 |
+| `code/tools/`、`code/integrations/` | 工具契约、规划校验、执行、订单候选与电商 API |
 | `code/models/`、`code/embeddings/`、`code/rag/` | 模型调用、向量生成、知识检索和索引缓存 |
 | `code/agent_capabilities.json`、`code/knowledge_chunks.json` | 能力声明与规则知识片段 |
 | `code/course_runtime/`、`code/requirements.txt` | 本地日志模块与 Python 依赖 |

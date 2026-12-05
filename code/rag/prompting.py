@@ -1,4 +1,4 @@
-"""第 18 课沿用的 Prompt 和 citations 构造。"""
+"""沿用前序稳定知识 RAG 的 Prompt 和 citations 构造。"""
 
 from __future__ import annotations
 

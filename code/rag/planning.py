@@ -1,4 +1,4 @@
-"""第 18 课沿用的 pre-retrieval 计划。"""
+"""沿用前序稳定知识 RAG 的 pre-retrieval 计划。"""
 
 from __future__ import annotations
 

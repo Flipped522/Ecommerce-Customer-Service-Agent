@@ -1,9 +1,4 @@
-"""第 18 课：真实大模型适配器。
-
-Tool Calling 和稳定知识 RAG 都使用同一份课程模型配置，但它们是两个不同职责：
-- Tool Calling 需要 LangChain ChatModel，让模型生成 tool call。
-- 稳定知识 RAG 只需要把已命中的引用材料组织成客服回答。
-"""
+"""第 19 课沿用的聊天模型适配器，用于稳定知识 RAG 回答。"""
 
 from __future__ import annotations
 
@@ -13,16 +8,14 @@ from dataclasses import dataclass
 import os
 
 import httpx
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_openai import ChatOpenAI
 
-from config.settings import api_key_is_missing, load_course_env
+from config.settings import load_course_env
 
 
 DEFAULT_CHAT_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_CHAT_MODEL = "Qwen/Qwen3-8B"
 MODEL_CONFIG_MISSING_ANSWER = (
-    "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成 RAG 检索和 LangChain Tool Calling 分流，"
+    "统一运行配置未设置有效的 AGENT_OPENAI_API_KEY。当前版本已经完成索引更新和 RAG 检索缓存链路，"
     "但不能把配置缺失伪装成模型回答。"
 )
 STABLE_RAG_MODEL_UNAVAILABLE_ANSWER = (
@@ -33,7 +26,7 @@ STABLE_RAG_MODEL_UNAVAILABLE_ANSWER = (
 
 @dataclass(frozen=True)
 class ChatModelConfig:
-    """课程统一模型配置，供 Tool Calling 和稳定 RAG 两个适配器复用。"""
+    """课程统一模型配置，不把环境变量读取散落到各个适配器。"""
 
     api_key: str
     base_url: str
@@ -59,8 +52,20 @@ class StableRagAnswerResult:
         }
 
 
+def api_key_is_missing(api_key: str | None) -> bool:
+    """识别空 Key 和课程模板里的占位 Key。"""
+
+    normalized = api_key.strip() if api_key else ""
+    return not normalized or normalized.startswith("填入") or normalized in {
+        "你的模型平台 Key",
+        "your-api-key",
+        "YOUR_API_KEY",
+        "sk-xxx",
+    }
+
+
 def load_chat_model_config() -> ChatModelConfig | None:
-    """读取聊天模型配置；配置缺失时返回 None，由具体适配器决定边界行为。"""
+    """读取聊天模型配置；配置缺失时返回 None，由上层决定是否使用确定性边界话术。"""
     load_course_env()
     api_key = os.getenv("AGENT_OPENAI_API_KEY")
     if api_key_is_missing(api_key):
@@ -69,28 +74,6 @@ def load_chat_model_config() -> ChatModelConfig | None:
         api_key=api_key,
         base_url=os.getenv("AGENT_OPENAI_BASE_URL", DEFAULT_CHAT_BASE_URL).rstrip("/"),
         model=os.getenv("AGENT_OPENAI_MODEL", DEFAULT_CHAT_MODEL),
-    )
-
-
-def require_chat_model_config(purpose: str) -> ChatModelConfig:
-    """Tool Calling 这类必须真实模型参与的路径，缺配置时直接报错。"""
-    config = load_chat_model_config()
-    if config is None:
-        raise RuntimeError(
-            f"AGENT_OPENAI_API_KEY 未配置，无法调用真实大模型进行 {purpose}。"
-            "请在 agent-course-versions/course.env 中配置真实模型 Key。"
-        )
-    return config
-
-
-def create_tool_calling_model() -> BaseChatModel:
-    """创建真实 ChatModel，交给 LangChain 根据工具描述生成 tool call。"""
-    config = require_chat_model_config("LangChain Tool Calling")
-    return ChatOpenAI(
-        model=config.model,
-        api_key=config.api_key,
-        base_url=config.base_url,
-        temperature=0.1,
     )
 
 
@@ -127,7 +110,7 @@ def generate_stable_rag_answer(messages: list[dict[str, str]]) -> StableRagAnswe
             )
         return StableRagAnswerResult(answer=answer, used_model=True, model_name=config.model)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        # 第 18 课讲 Tool Calling，不提前引入第 21 课的错误降级策略。
+        # 第 19 课新增澄清规划，不提前引入第 21 课的错误降级策略。
         return StableRagAnswerResult(
             answer=STABLE_RAG_MODEL_UNAVAILABLE_ANSWER,
             used_model=False,
