@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-19-tool-clarification",
-    "number": 19,
-    "title": "用户没说订单号，AI 别装懂｜澄清机制",
-    "summary": "当前版本先让 LLM 输出澄清规划，再由后端按 ToolSpec 和当前用户事实校验；工具结果可用时，最终回复由真实大模型基于 Observation 生成。"
+    "id": "lesson-20-tool-result-observation",
+    "number": 20,
+    "title": "工具结果不能原样塞回模型，不然上下文又爆了｜ToolResult 与 Observation",
+    "summary": "当前版本读取真实电商业务事实，把内部 ToolResult 压缩成 Observation，再由真实大模型基于安全 Observation 生成最终回复。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-19-tool-clarification"
+    "version": "lesson-20-tool-result-observation"
   },
   "endpoints": {
     "health": true,
@@ -30,7 +30,8 @@
     "tool_calls": true,
     "tool_schema": true,
     "tool_clarification": true,
-    "tool_observation": false,
+    "tool_observation": true,
+    "next_action": true,
     "degradation": false,
     "workflow": false,
     "human_approval": false,
@@ -41,7 +42,6 @@
     "cost_summary": false
   },
   "disabled_reasons": {
-    "tool_observation": "当前还没有压缩 ToolResult，也没有 next_action。",
     "degradation": "工具错误分类和降级在第 21 课出现。",
     "workflow": "售后工作流还没有接入。",
     "human_approval": "HITL 人工确认还没有接入。",

@@ -1,4 +1,4 @@
-"""第 19 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
+"""第 20 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping", "faq"
 RetrievalScene = Literal["promotion", "after_sale", "shipping", "product", "unknown"]
 KnowledgeStatus = Literal["current", "expired", "reference"]
 
+NextAction = Literal["answer_user", "ask_clarification", "fallback_answer"]
+
 class ChatRequest(BaseModel):
     """ChatRequest 课程对象，承载本课逐步长出的 Agent 能力。"""
     session_id: str = Field(..., description="当前对话会话 ID")
@@ -37,30 +39,31 @@ class ChatRequest(BaseModel):
     debug: bool = True
     runtime_context: dict[str, Any] | None = None
 
-class ToolSpec(BaseModel):
-    """ToolSpec 课程对象，承载本课逐步长出的 Agent 能力。"""
-    name: str
-    description: str
-    required: list[str]
-    parameters_schema: dict[str, str]
-
 class ToolAction(BaseModel):
     """ToolAction 课程对象，承载本课逐步长出的 Agent 能力。"""
     tool_name: str
     arguments: dict[str, Any]
     reason: str
 
-class ToolObservation(BaseModel):
-    """ToolObservation 课程对象，承载本课逐步长出的 Agent 能力。"""
+class ToolResult(BaseModel):
+    """ToolResult 课程对象，承载本课逐步长出的 Agent 能力。"""
+    tool_name: str
+    status: ToolStatus
+    raw_payload: dict[str, Any]
+
+class Observation(BaseModel):
+    """Observation 课程对象，承载本课逐步长出的 Agent 能力。"""
     tool_name: str
     status: ToolStatus
     summary: str
-    data: dict[str, Any] = Field(default_factory=dict)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    omitted_fields: list[str] = Field(default_factory=list)
+    next_action: NextAction
 
 class ToolCallRecord(BaseModel):
     """ToolCallRecord 课程对象，承载本课逐步长出的 Agent 能力。"""
     action: ToolAction
-    observation: ToolObservation
+    observation: Observation
 
 class ClarificationCandidate(BaseModel):
     """ClarificationCandidate 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -73,23 +76,6 @@ class ClarificationRequest(BaseModel):
     clarification_field: str
     message: str
     candidates: list[ClarificationCandidate] = Field(default_factory=list)
-
-class ClarificationPlan(BaseModel):
-    """LLM 输出的澄清规划草案。
-
-    课程重点：模型负责理解用户话术、抽取字段和提出澄清问题；
-    后端仍要用 ToolSpec、当前用户和业务工具结果做硬校验。
-    """
-
-    intent: Intent
-    tool_name: str | None = None
-    known_arguments: dict[str, Any] = Field(default_factory=dict)
-    missing_required: list[str] = Field(default_factory=list)
-    clarification_question: str | None = None
-    confidence: float = 0.7
-    reason: str = "LLM 规划澄清和工具候选。"
-    source: Literal["llm"] = "llm"
-    model_name: str | None = None
 
 class Citation(BaseModel):
     """Citation 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -153,5 +139,6 @@ class ChatResponse(BaseModel):
     citations: list[Citation]
     tool_calls: list[ToolCallRecord]
     clarification: ClarificationRequest | None = None
+    next_action: NextAction
     reasoning_summary: list[str]
     session_state: dict[str, Any]

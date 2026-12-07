@@ -1,10 +1,9 @@
-"""第 19 课：小哲电商后端只读客户端。实时订单、物流和商品事实必须从业务系统读取。"""
+"""第 20 课：小哲电商后端只读客户端。实时订单、物流和商品事实必须从业务系统读取。"""
 
 from __future__ import annotations
 
 import os
 from typing import Any
-from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -32,9 +31,8 @@ def ecommerce_get(
     delegated_user_id: str | None = None,
 ) -> dict[str, Any] | list[Any] | None:
     """调用小哲电商后端只读接口并返回 data 字段。"""
-    url = f"{ecommerce_base_url()}{path}"
     response = httpx.get(
-        url,
+        f"{ecommerce_base_url()}{path}",
         headers=delegated_service_headers(delegated_user_id),
         timeout=5,
     )
@@ -44,6 +42,24 @@ def ecommerce_get(
         return None
     return payload.get("data")
 
+def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
+    """执行 order_fact_from_ecommerce 对应的课程逻辑。"""
+    try:
+        order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
+    except Exception:
+        return None, True
+    if not isinstance(order, dict):
+        return None, True
+    return order, str(order.get("userId") or "") == current_user_id
+
+def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
+    """执行 logistics_fact_from_ecommerce 对应的课程逻辑。"""
+    try:
+        logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
+    except Exception:
+        return None
+    return logistics if isinstance(logistics, dict) else None
+
 def product_catalog_from_ecommerce() -> list[dict[str, Any]]:
     """执行 product_catalog_from_ecommerce 对应的课程逻辑。"""
     try:
@@ -52,66 +68,11 @@ def product_catalog_from_ecommerce() -> list[dict[str, Any]]:
         return []
     if not isinstance(products, list):
         return []
-    return [
-        {
-            "id": product.get("id"),
-            "sku": str(product.get("code") or "").strip(),
-            "name": str(product.get("name") or "").strip(),
-            "price": product.get("price"),
-            "stock": product.get("stock"),
-        }
-        for product in products
-        if isinstance(product, dict) and product.get("code") and product.get("name")
-    ]
-
-def order_fact_from_ecommerce(order_id: str, current_user_id: str) -> dict[str, Any] | None:
-    """执行 order_fact_from_ecommerce 对应的课程逻辑。"""
-    try:
-        order = ecommerce_get(f"/api/orders/{order_id}", delegated_user_id=current_user_id)
-    except Exception:
-        return None
-    if not isinstance(order, dict) or str(order.get("userId") or "") != current_user_id:
-        return None
-    return order
-
-def current_user_orders_from_ecommerce(
-    current_user_id: str,
-    *,
-    month: int | None = None,
-    limit: int = 10,
-) -> list[dict[str, Any]]:
-    """通过课程调试接口读取业务数据库中的当前用户订单安全摘要。"""
-    query = {"limit": max(1, min(limit, 50))}
-    if month is not None:
-        query["month"] = month
-    path = (
-        f"/api/course-debug/users/{quote(current_user_id, safe='')}/order-context"
-        f"?{urlencode(query)}"
-    )
-    try:
-        orders = ecommerce_get(path)
-    except Exception:
-        return []
-    if isinstance(orders, dict):
-        orders = orders.get("orders")
-    return [order for order in orders if isinstance(order, dict)] if isinstance(orders, list) else []
-
-def logistics_fact_from_ecommerce(order_id: str, current_user_id: str) -> dict[str, Any] | None:
-    """执行 logistics_fact_from_ecommerce 对应的课程逻辑。"""
-    try:
-        logistics = ecommerce_get(f"/api/orders/{order_id}/logistics", delegated_user_id=current_user_id)
-    except Exception:
-        return None
-    return logistics if isinstance(logistics, dict) else None
+    return [product for product in products if isinstance(product, dict)]
 
 def product_fact_from_ecommerce(sku: str) -> dict[str, Any] | None:
     """执行 product_fact_from_ecommerce 对应的课程逻辑。"""
-    products = product_catalog_from_ecommerce()
-    for product in products:
-        if product.get("sku") == sku:
-            try:
-                details = ecommerce_get(f"/api/products/{product.get('id')}")
-            except Exception:
-                details = None
-            return details if isinstance(details, dict) else product
+    for product in product_catalog_from_ecommerce():
+        if str(product.get("code") or "").upper() == sku.upper():
+            return product
     return None

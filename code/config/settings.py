@@ -1,4 +1,4 @@
-"""第 19 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
+"""第 20 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ KNOWLEDGE_PATH = BASE_DIR / "knowledge_chunks.json"
 
 DEFAULT_COURSE_ENV_PATH = Path(__file__).resolve().parents[2] / "course.env"
 
-PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
-
+PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
 DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
 DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
 DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"
@@ -42,12 +41,8 @@ def load_course_env() -> Path | None:
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
     return env_path
 
-def _api_key_is_missing(api_key: str | None) -> bool:
-    """判断模型 API Key 是否仍是课程占位值。"""
-    return api_key is None or api_key.strip() in PLACEHOLDER_API_KEYS
-
 
 def api_key_is_missing(api_key: str | None) -> bool:
-    """供 embedding 客户端复用统一的占位 Key 判断。"""
+    """识别空 Key 和课程模板里的占位 Key。"""
 
-    return _api_key_is_missing(api_key)
+    return api_key is None or api_key.strip() in PLACEHOLDER_API_KEYS

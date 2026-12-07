@@ -1,4 +1,4 @@
-"""第 19 课：工具澄清和工具结果后的真实模型回答层。"""
+"""第 20 课：Observation 后的真实模型回答层。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from config.settings import _api_key_is_missing, load_course_env
+from config.settings import load_course_env
 
 
 class GroundedAnswerResult(BaseModel):
@@ -19,6 +19,10 @@ class GroundedAnswerResult(BaseModel):
     used_model: bool = False
     model_name: str | None = None
     fallback_reason: str | None = None
+
+
+def _api_key_is_missing(api_key: str | None) -> bool:
+    return api_key is None or api_key.strip() in {"", "你的模型平台 Key", "your-api-key", "your_api_key", "YOUR_API_KEY", "sk-your-api-key", "sk-xxx", "替换成你的真实Key"}
 
 
 def _dump(value: Any) -> Any:
@@ -41,7 +45,7 @@ def compose_grounded_answer(
     skip_model: bool = False,
     skip_reason: str | None = None,
 ) -> GroundedAnswerResult:
-    """用真实模型基于澄清计划和 Observation 生成回答；需要澄清时保留确定性问题。"""
+    """用真实模型基于安全 Observation 组织回答；缺参澄清和模型失败才回退。"""
     load_course_env()
     if skip_model:
         return GroundedAnswerResult(answer=deterministic_answer, fallback_reason=skip_reason or "model_skipped")
@@ -59,8 +63,8 @@ def compose_grounded_answer(
         {
             "role": "system",
             "content": (
-                "你是小哲电商公司的客服 Agent。只能基于 ClarificationPlan、Tool Action 和 Observation 回复；"
-                "不得绕过必填参数澄清，不得编造工具没有返回的事实。"
+                "你是小哲电商公司的客服 Agent。只能根据安全 Observation 回复；"
+                "Observation 省略的字段不能出现在回答里，也不能编造工具未返回的事实。"
             ),
         },
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -78,7 +82,8 @@ def compose_grounded_answer(
             timeout=30,
         )
         response.raise_for_status()
-        answer = log_model_output(model=model, content=response.json()["choices"][0]["message"]["content"].strip())
+        answer = response.json()["choices"][0]["message"]["content"].strip()
+        log_model_output(model=model, content=answer)
         if not answer:
             return GroundedAnswerResult(answer=deterministic_answer, model_name=model, fallback_reason="empty_model_answer")
         return GroundedAnswerResult(answer=answer, used_model=True, model_name=model)

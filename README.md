@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 19 版，支持工具调用前的缺参澄清和候选查询后的订单确认。模型先生成 `ClarificationPlan`，后端校验参数并尝试用运行时订单上下文补参，再决定追问或执行只读工具。稳定规则问题继续使用带版本知识索引的 Hybrid RAG。
+当前为第 20 版：工具先返回内部 `ToolResult`，后端将其筛选、摘要为 `Observation`，再由真实模型基于整理后的事实组织回答。订单、物流和商品事实来自电商后端或当前用户运行时上下文；稳定规则继续走 Hybrid RAG 与 citations。
 
 ## 版本演进
 
@@ -140,83 +140,126 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 这一版将工具流程拆为 `ClarificationPlan → 后端校验 → ToolAction → ToolObservation`，便于观察澄清发生的位置。需要澄清时保留确定性问题，具备工具结果后由模型基于事实组织回复。规划模型失败时，本轮停止生成工具动作并返回失败说明。
 
+### 第 20 版 · ToolResult 与 Observation
+
+工具取得的原始业务结果可能包含完整物流轨迹、运单号、订单明细或长商品描述。当前版本增加 Observation 治理层，按工具类型选择回答所需字段，构造摘要与关键事实，并记录 `omitted_fields` 和 `next_action`，控制进入模型上下文的工具数据。
+
+本版按照第 20 课机制拆解代码实现。工具规划使用关键词规则、订单号提取和商品匹配；缺订单号时先追问，再执行只读查询。第 19 版的模型 `ClarificationPlan`、自动补齐页面订单号和按月份查询候选流程不再作为当前运行链路。历史版本说明保留用于理解演进。
+
 ## 核心代码
 
-| 文件 | 核心逻辑与解决的问题 |
-| --- | --- |
-| [响应结构](code/api/schemas.py) | 定义 `ClarificationPlan`、`ClarificationRequest`、`ClarificationCandidate`，将计划、追问和候选表达为可校验的数据，响应通过 `clarification` 返回追问。 |
-| [澄清规划](code/models/clarification_planner.py) | 将用户消息、工具契约和商品目录交给真实模型，输出候选工具、已知参数、缺失字段和追问草案。模型身份参数由后端过滤。 |
-| [工具契约](code/tools/contracts.py) | 声明物流、库存、退款进度和按月份筛选订单的工具及必填参数，为后端检查提供依据。 |
-| [规划校验与澄清](code/tools/planning.py) | `build_validated_clarification_plan()` 过滤工具名和参数并重算缺参，`enrich_plan_with_runtime_context()` 补齐有依据的订单号，`pre_tool_clarification()` 和 `post_tool_clarification()` 分别处理缺参及多个订单候选。 |
-| [运行时上下文](code/tools/runtime_context.py) | 读取业务后端按当前用户提供的订单，提取订单号、月份和商品摘要，构造候选项，并标记订单列表是否被截断。 |
-| [工具执行](code/tools/tool_runtime.py) | 参数齐全后执行只读工具。月份查询筛选本轮 `currentUserOrders`，具体订单和物流可经电商客户端读取，结果返回为 `ToolObservation`。 |
-| [电商客户端](code/integrations/ecommerce_client.py) | 读取真实订单、物流和商品数据，向业务 API 传递运行时用户身份，检查返回订单的用户归属，并整理商品目录。 |
-| [客服编排](code/agents/customer_service_agent.py) | 串起模型规划、上下文补参、工具前澄清、执行、工具后澄清与最终回答，返回 `tool_calls` 和 `session_state.tool_calling` 供观察。 |
-| [事实回答](code/models/answer_client.py) | `compose_grounded_answer()` 基于计划、动作和 Observation 生成自然语言，需要澄清时直接保留追问，回答模型失败时使用确定性话术。 |
-| [知识索引与缓存](code/rag/index_cache.py)、[混合检索](code/rag/hybrid_retrieval.py) | 稳定规则继续走 Hybrid RAG，可靠片段用于模型回答与 `citations`。 |
+### 数据结构：从动作到回答依据
 
-实时工具请求的执行顺序如下。
+`code/api/schemas.py` 定义 `ToolAction`、`ToolResult`、`Observation` 和 `ToolCallRecord`。`ToolAction` 描述工具名与参数，`ToolResult.raw_payload` 保存内部原始返回，`Observation` 保存 `summary`、`facts`、`omitted_fields` 与 `next_action`。响应的工具记录包含动作和 Observation，不直接返回完整原始 payload。
+
+### 工具规划与运行时上下文
+
+`code/tools/planning.py` 通过 `classify_intent()` 识别实时业务意图，`extract_order_id()` 提取订单号，`pre_tool_clarification()` 在缺少订单号时生成追问，`plan_tool_action()` 将已知参数转换为工具动作。这里使用确定性规则，不调用模型生成工具计划。
+
+`code/tools/runtime_context.py` 整理当前用户订单，生成澄清候选，并为工具执行查找目标订单。`public_runtime_context()` 只返回页面关联编号和订单数量等摘要。课程流程假设请求中的用户身份和订单上下文已由可信业务端校验；直接调用调试接口时，不能将客户端自报身份视为完整生产认证。
+
+### 工具执行与真实业务接口
+
+`code/tools/tool_runtime.py` 的 `execute_tool_action()` 执行物流、退款状态和商品库存查询。订单优先从当前用户上下文匹配，未找到时通过业务 API 查询；业务端返回的订单会核对用户归属。函数返回内部 `ToolResult`，物流结果可包含订单和完整物流对象。
+
+`code/integrations/ecommerce_client.py` 封装电商 HTTP 请求、服务身份头及业务响应读取。当前项目默认访问 `http://127.0.0.1:18081`，与根目录 Compose 映射一致。退款状态工具仅观察订单状态，不创建退款申请，也不代表真实资金已退回。
+
+### Observation：本版新增的治理层
+
+`code/observability/observation.py` 中的 `build_observation()` 按状态和工具类型构造回答依据。物流成功时保留订单号、物流状态、承运方、最新轨迹及预计送达时间，省略完整 `events`、`trackingNo` 和 `exceptionReason`；没有物流时说明订单状态与数据缺失。商品查询保留 SKU、名称、当前价和库存，省略长描述等字段。错误结果转为明确摘要，并设置 `fallback_answer`。
+
+`omitted_fields` 只是省略记录。实际筛选通过重新构造 `summary` 与 `facts` 完成；它是针对当前工具的字段规则，不是通用敏感信息检测器。最新轨迹等保留文本也不应被视为经过完整的 Prompt Injection 防护。
+
+```python
+tool_result = execute_tool_action(action, request) if action else None
+observation = build_observation(tool_result) if tool_result else None
+```
+
+### 模型回答与备用话术
+
+`code/models/answer_client.py` 的 `compose_grounded_answer()` 将包含 Observation 的安全事实序列化为模型消息。系统提示要求依据 Observation 回答，不补写省略字段或未知事实。缺参、没有 Observation、模型配置缺失或模型请求失败时使用确定性备用话术。
+
+模型输入还包括计划动作、下一步动作和公开运行时摘要，不直接传入 `ToolResult.raw_payload`。通过 `session_state.model_answer.used_model` 与 `fallback_reason` 区分真实模型回答和备用回答；提示词约束本身不等于输出已经过独立安全校验。
+
+### Agent 编排与接口入口
+
+`code/agents/customer_service_agent.py` 的 `Lesson20Agent.chat()` 先区分稳定知识与实时业务问题。实时分支串联澄清、规划、执行、Observation 和模型回答，响应返回 `tool_calls`、`next_action` 与 `session_state.tool_calling`。调试状态只记录原始 payload 的顶层字段名。
+
+`code/main.py` 创建 FastAPI 应用和 Agent；`code/api/routes.py` 提供 `/health`、`/capabilities` 和 `/chat`；`code/config/settings.py` 从项目根目录 `course.env` 或 `AGENT_COURSE_ENV` 指定位置读取配置；`code/agent_capabilities.json` 声明本版能力。`code/tools/contracts.py` 是课程占位模块，数据结构实际位于 `api/schemas.py`。
 
 ```text
 POST /chat
-  → 模型生成 ClarificationPlan
-  → 校验模型参数，并尝试从运行时上下文补齐订单号
-  → 缺少必填参数时返回 clarification
-  → 参数齐全时生成 ToolAction，执行工具取得 Observation
-  → 查询到多笔订单候选时返回 clarification 和本轮 tool_calls
-  → 根据已有事实组织回答
+  → 稳定知识：Hybrid RAG → citations → 回答
+  → 实时业务：识别意图 → 检查参数
+      → 缺订单号：返回 clarification，等待补充
+      → 参数齐全：ToolAction → ToolResult → Observation → 模型回答
+  → ChatResponse(tool_calls, next_action, session_state)
 ```
 
-`search_current_user_orders` 默认筛选请求中的订单上下文。`search_current_user_orders_in_business_backend()` 展示了实时业务查询封装，默认流程使用上下文筛选。若 `currentUserOrdersTruncated` 为 `true`，候选结果仅覆盖已加载窗口。
+### 沿用的知识检索与日志
+
+`code/rag/planning.py` 生成检索计划，`knowledge_base.py` 加载 `knowledge_chunks.json`，`index_cache.py` 管理索引与缓存，`hybrid_retrieval.py` 合并向量和关键词召回，`prompting.py` 构建引用及模型消息。`code/embeddings/client.py` 请求 Embedding，`code/models/llm_client.py` 生成稳定知识回答。RAG 证据通过 `citations` 表达，不伪装成工具 Observation。
+
+`code/course_runtime/course_logging.py` 提供共享日志及工具执行观察，保留为项目内模块，支持直接运行 `python code/main.py`。
 
 ## 本地运行
 
-在本项目根目录启动 MySQL 和 Java 电商后端。Compose 使用项目自己的 MySQL 数据卷，Java 后端会初始化课程演示数据。
+在项目根目录启动 MySQL 和 Java 电商后端：
 
 ```powershell
 docker compose -f docker-compose.infra.yml up -d --build mysql ecommerce-service
 ```
 
-在同一个项目根目录启动 Python Agent。课程参考环境为 Python 3.13。
+Agent 参考环境为 Python 3.13，建议使用项目自己的虚拟环境：
 
 ```powershell
-python -m pip install -r code/requirements.txt
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r code/requirements.txt
 $env:AGENT_OPENAI_API_KEY = "替换为你的模型服务 API Key"
 $env:NO_PROXY = "127.0.0.1,localhost"
-python code/main.py
+.\.venv\Scripts\python.exe code/main.py
 ```
 
-`NO_PROXY` 让 Python 直接访问本机服务。启动 Agent 前，可以先打开下方电商后端健康检查，确认返回 `UP`。本项目的 Compose 默认把电商后端映射到 `127.0.0.1:18081`，Python Agent 默认使用同一地址。如果在 Compose 的 `.env` 设置了 `ECOMMERCE_PORT`，请同步修改 Python 的 `AGENT_ECOMMERCE_BASE_URL`。如果 Compose 的 `.env` 设置了 `AGENT_SERVICE_AUTH_TOKEN`，Python 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 应设置成同一个值。默认模型服务为硅基流动，聊天模型为 `Qwen/Qwen3-8B`，Embedding 模型为 `Qwen/Qwen3-Embedding-4B`。可以将模型配置放在项目根目录的 `course.env`，或通过 `AGENT_COURSE_ENV` 指向已有配置文件。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，Embedding 默认 `Qwen/Qwen3-Embedding-4B`，模型平台默认使用硅基流动的 OpenAI 兼容接口。
+
+电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`；若修改 `AGENT_SERVICE_AUTH_TOKEN`，Python 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 需使用相同值。
 
 ## 启动后访问链接
 
-- [课程调试后台](http://localhost:5173/) 由原课程仓库的独立调试前端提供。使用该前端时，在其 `frontend/.env.local` 里把 `VITE_ECOMMERCE_BASE_URL` 指向 `http://127.0.0.1:18081`，然后重启 Vite。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `status: ok` 和 `lesson: "19"`。
+- [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"20"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
-- [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 和 [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目的 Compose 服务提供。
+- [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
+- [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
 
-## 验证聊天接口
+若 localhost 受代理影响，可改用 127.0.0.1；`NO_PROXY` 用于让 Python 直接访问本机服务。
 
-在调试后台选择一个已加载真实订单上下文的演示用户，再观察以下场景。订单号和月份以本地用户数据为准。
+## 调试时观察什么
 
-| 输入场景 | 观察结果 |
-| --- | --- |
-| 「我的物流到哪了？」且上下文无法补齐订单号 | 返回 `clarification.clarification_field = "order_id"`，本轮 `tool_calls` 为空。 |
-| 在订单详情页问「我的物流到哪了？」 | 若请求带有 `relatedOrderNo`，计划可用该订单号补参，随后执行物流查询。 |
-| 「查一下我 6 月那笔订单」且有多笔对应候选 | 执行 `search_current_user_orders`，保留候选查询的 `tool_calls`，返回候选供用户确认。 |
-| 用户明确给出自己订单的订单号 | 物流或退款进度工具收到明确的 `order_id`，响应记录动作和执行结果。 |
-| 「618 活动优惠券可以叠加吗？」 | 稳定知识路径检索规则，可靠命中通过 `citations` 返回。 |
+在调试后台选择已加载真实订单上下文的用户。先问「我的物流到哪了」，应出现 `clarification`，且本轮 `tool_calls` 为空。再明确提供属于当前用户的真实订单号，观察 `tool_calls[0].observation` 的摘要、关键事实、省略字段和 `next_action`。
 
-重点展开 `session_state.tool_calling.clarification_plan` 的 `tool_name`、`known_arguments` 和 `missing_required`，再对照 `clarification` 与 `tool_calls`。直接调用 `POST /chat` 时，可通过 `runtime_context` 传递订单页关联信息与当前用户订单候选；候选由业务后端按登录用户准备。
+对照 `session_state.tool_calling.raw_payload_keys` 与 `observation`，理解内部结果和回答依据的区别。省略列表中出现 `trackingNo` 不代表返回了运单号的值。再看 `session_state.model_answer.used_model`，确认最终措辞是否来自真实模型。
+
+查询商品价格与库存时观察商品 Observation；询问通用活动规则时观察 `citations`。本版没有完整错误分类、重试、Hooks、MCP、Memory、Trace、HITL 或 Eval 平台，相关面板未启用属于课程能力边界。
 
 ## 代码结构
 
-| 路径 | 职责 |
-| --- | --- |
-| `code/main.py`、`code/api/`、`code/config/` | 应用装配、HTTP 接口、数据结构与配置 |
-| `code/agents/` | 客服编排、工具前后澄清与稳定知识分流 |
-| `code/tools/`、`code/integrations/` | 工具契约、规划校验、执行、订单候选与电商 API |
-| `code/models/`、`code/embeddings/`、`code/rag/` | 模型调用、向量生成、知识检索和索引缓存 |
-| `code/agent_capabilities.json`、`code/knowledge_chunks.json` | 能力声明与规则知识片段 |
-| `code/course_runtime/`、`code/requirements.txt` | 本地日志模块与 Python 依赖 |
-| `ecommerce-backend/`、`docker-compose.infra.yml` | Java 电商 API、管理后台源码和 MySQL 容器配置 |
+```text
+code/
+├── main.py
+├── api/                  # HTTP 接口、请求响应和工具结果结构
+├── agents/               # Lesson20Agent 编排
+├── config/               # 配置读取
+├── tools/                # 规划、澄清、运行时上下文和工具执行
+├── integrations/         # 电商 HTTP 客户端
+├── observability/        # ToolResult → Observation
+├── models/               # 工具事实回答与稳定知识回答
+├── embeddings/           # Embedding 客户端
+├── rag/                  # 稳定知识检索、引用和缓存
+├── agent_capabilities.json
+├── knowledge_chunks.json
+├── course_runtime/       # 独立项目保留的共享日志模块
+└── requirements.txt      # 独立项目依赖
+```
+
+后端业务模块与第 20 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
