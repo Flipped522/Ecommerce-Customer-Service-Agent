@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 20 版：工具先返回内部 `ToolResult`，后端将其筛选、摘要为 `Observation`，再由真实模型基于整理后的事实组织回答。订单、物流和商品事实来自电商后端或当前用户运行时上下文；稳定规则继续走 Hybrid RAG 与 citations。
+当前为第 21 版：在真实电商业务事实读取链路上增加错误分类、只读工具超时重试、模板兜底与高风险写操作前置拦截，并通过 `risk_level`、`needs_human_approval` 和 `degraded` 公开处理边界。订单、物流和商品事实来自电商后端或当前用户运行时上下文；稳定规则继续走 Hybrid RAG 与 citations。
 
 ## 版本演进
 
@@ -146,59 +146,76 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 本版按照第 20 课机制拆解代码实现。工具规划使用关键词规则、订单号提取和商品匹配；缺订单号时先追问，再执行只读查询。第 19 版的模型 `ClarificationPlan`、自动补齐页面订单号和按月份查询候选流程不再作为当前运行链路。历史版本说明保留用于理解演进。
 
+### 第 21 版 · 错误分类与降级
+
+实时业务接口和模型服务可能出现超时、查无记录、越权访问或服务不可用，用户也可能直接提出退款、取消与补偿等写操作诉求。当前版本引入 8 类 `ErrorCategory` 与 `RiskLevel`：高风险写操作在进入工具规划前直接阻断并给出转人工口径；只读工具遇到 `timeout` 时最多自动重试一次，仍失败则进入模板降级；模型回答异常时回退到模板口径并保留工具已核验的 `Observation` 摘要。
+
+本版按照第 21 课机制拆解代码实现，重点把错误分类、受控重试、兜底话术和高风险边界摊开观察。实时工具链路由 `degradation/fallbacks.py` 组织确定性回复与演示级故障注入（消息包含「模型抽风」时触发 `ModelServiceError`），移除了第 20 版的 `models/answer_client.py`；稳定知识问题仍通过 `models/llm_client.py` 请求真实聊天模型。
+
 ## 核心代码
 
-### 数据结构：从动作到回答依据
+### 数据结构与错误分类契约
 
-`code/api/schemas.py` 定义 `ToolAction`、`ToolResult`、`Observation` 和 `ToolCallRecord`。`ToolAction` 描述工具名与参数，`ToolResult.raw_payload` 保存内部原始返回，`Observation` 保存 `summary`、`facts`、`omitted_fields` 与 `next_action`。响应的工具记录包含动作和 Observation，不直接返回完整原始 payload。
+`code/api/schemas.py` 定义 `RiskLevel`、8 类 `ErrorCategory`（`timeout`、`validation_error`、`not_found`、`forbidden`、`business_error`、`model_unavailable`、`system_error`、`high_risk_write_blocked` 以及无错误时的 `none`）和 `DegradationState`，并扩展 `NextAction` 支持 `transfer_to_human`。`ToolSpec` 增加 `read_only` 与 `risk_level`；`ToolResult`、`Observation` 与 `ToolCallRecord` 记录 `error_category` 和总尝试次数 `attempts`；`ChatResponse` 顶层公开 `risk_level`、`needs_human_approval` 与 `degraded`。同文件声明 `ToolExecutionError` 与 `ModelServiceError`，把底层异常收敛为可分类的状态。
 
-### 工具规划与运行时上下文
+### 工具契约、风险分级与运行时上下文
 
-`code/tools/planning.py` 通过 `classify_intent()` 识别实时业务意图，`extract_order_id()` 提取订单号，`pre_tool_clarification()` 在缺少订单号时生成追问，`plan_tool_action()` 将已知参数转换为工具动作。这里使用确定性规则，不调用模型生成工具计划。
+`code/tools/contracts.py` 通过 `TOOL_SPECS` 声明 `get_order_logistics`、`get_product_inventory` 和 `get_refund_status` 三个工具的参数说明、`read_only=True` 与风险等级（前两者为 `low`，退款进度查询为 `medium`），供执行层判断重试策略并写入调试状态。
 
-`code/tools/runtime_context.py` 整理当前用户订单，生成澄清候选，并为工具执行查找目标订单。`public_runtime_context()` 只返回页面关联编号和订单数量等摘要。课程流程假设请求中的用户身份和订单上下文已由可信业务端校验；直接调用调试接口时，不能将客户端自报身份视为完整生产认证。
+`code/tools/planning.py` 在 `classify_intent()` 中区分高风险 `refund_request`（「直接退款」「给我退钱」等）与只读 `refund_status_query`，再由 `classify_risk()` 判定风险等级：退款请求或包含「赔偿」「补偿」「直接退」的消息标记为 `high`，退款进度查询为 `medium`，其余为 `low`。缺少订单号时仍由 `pre_tool_clarification()` 生成追问，`plan_tool_action()` 组装只读工具动作。
 
-### 工具执行与真实业务接口
+`code/tools/runtime_context.py` 整理当前用户订单上下文与澄清候选，新增 `order_user_id()` 兼容提取订单所属用户 ID；`public_runtime_context()` 仅输出关联单号和订单数量等公开摘要。课程流程假设请求中的用户身份和订单上下文已由可信业务端校验；直接调用调试接口时，不能将客户端自报身份视为完整生产认证。
 
-`code/tools/tool_runtime.py` 的 `execute_tool_action()` 执行物流、退款状态和商品库存查询。订单优先从当前用户上下文匹配，未找到时通过业务 API 查询；业务端返回的订单会核对用户归属。函数返回内部 `ToolResult`，物流结果可包含订单和完整物流对象。
+### 异常归类与只读工具受控重试
 
-`code/integrations/ecommerce_client.py` 封装电商 HTTP 请求、服务身份头及业务响应读取。当前项目默认访问 `http://127.0.0.1:18081`，与根目录 Compose 映射一致。退款状态工具仅观察订单状态，不创建退款申请，也不代表真实资金已退回。
+`code/integrations/ecommerce_client.py` 的 `ecommerce_get()` 不再吞掉 HTTP 异常，而是将 `httpx.TimeoutException` 转为 `timeout`，HTTP `404` 转为 `not_found`，`403` 转为 `forbidden`，其余状态码或连接错误转为 `model_unavailable` 并抛出 `ToolExecutionError`。客户端对本机地址关闭环境变量代理解析（`trust_env=not local_backend`），默认访问 `http://127.0.0.1:18081`。
 
-### Observation：本版新增的治理层
-
-`code/observability/observation.py` 中的 `build_observation()` 按状态和工具类型构造回答依据。物流成功时保留订单号、物流状态、承运方、最新轨迹及预计送达时间，省略完整 `events`、`trackingNo` 和 `exceptionReason`；没有物流时说明订单状态与数据缺失。商品查询保留 SKU、名称、当前价和库存，省略长描述等字段。错误结果转为明确摘要，并设置 `fallback_answer`。
-
-`omitted_fields` 只是省略记录。实际筛选通过重新构造 `summary` 与 `facts` 完成；它是针对当前工具的字段规则，不是通用敏感信息检测器。最新轨迹等保留文本也不应被视为经过完整的 Prompt Injection 防护。
+`code/tools/tool_runtime.py` 将业务读取拆为 `read_business_tool()`（未查到订单或商品抛 `not_found`，非当前登录用户订单抛 `forbidden`），再由 `execute_tool_action()` 按工具契约控制重试：仅当 `spec.read_only` 为真且捕获到 `timeout` 时自动重试一次（`max_attempts = 2`），非超时错误或非只读操作立即停止，最终返回携带 `attempts` 与 `error_category` 的 `ToolResult`。
 
 ```python
-tool_result = execute_tool_action(action, request) if action else None
-observation = build_observation(tool_result) if tool_result else None
+max_attempts = 2 if spec.read_only else 1
+for _ in range(max_attempts):
+    attempts += 1
+    try:
+        return ToolResult(
+            tool_name=action.tool_name,
+            status="success",
+            raw_payload=read_business_tool(action, request),
+            attempts=attempts,
+        )
+    except ToolExecutionError as error:
+        last_error = error
+        if error.category != "timeout" or not spec.read_only:
+            break
 ```
 
-### 模型回答与备用话术
+### Observation 与降级兜底策略
 
-`code/models/answer_client.py` 的 `compose_grounded_answer()` 将包含 Observation 的安全事实序列化为模型消息。系统提示要求依据 Observation 回答，不补写省略字段或未知事实。缺参、没有 Observation、模型配置缺失或模型请求失败时使用确定性备用话术。
+`code/observability/observation.py` 的 `build_observation()` 在工具成功时提取物流最新节点（`latest_logistics_event()`）、退款进度或商品库存价格摘要，并记录 `omitted_fields`；在工具失败时透传 `tool_result.error_category`，将 `timeout` 与 `model_unavailable` 的 `next_action` 设为 `fallback_answer`，其余错误设为 `answer_user`。`omitted_fields` 只是省略记录，实际筛选通过重新构造 `summary` 与 `facts` 完成。
 
-模型输入还包括计划动作、下一步动作和公开运行时摘要，不直接传入 `ToolResult.raw_payload`。通过 `session_state.model_answer.used_model` 与 `fallback_reason` 区分真实模型回答和备用回答；提示词约束本身不等于输出已经过独立安全校验。
+`code/degradation/fallbacks.py` 集中维护 8 类错误的 `fallback_answer()` 保守模板话术，确保超时、无权限、未找到或高风险拦截时不编造业务事实。`compose_model_answer()` 负责基于 `Observation` 组织回复，并保留课程演示用的故障注入开关（用户输入含「模型抽风」时抛出 `ModelServiceError`）；真实生产系统中该异常应由模型客户端请求异常或健康状态检查触发。
 
 ### Agent 编排与接口入口
 
-`code/agents/customer_service_agent.py` 的 `Lesson20Agent.chat()` 先区分稳定知识与实时业务问题。实时分支串联澄清、规划、执行、Observation 和模型回答，响应返回 `tool_calls`、`next_action` 与 `session_state.tool_calling`。调试状态只记录原始 payload 的顶层字段名。
+`code/agents/customer_service_agent.py` 的 `Lesson21Agent.chat()` 先分流稳定知识问题与实时业务问题。实时分支先调用 `classify_risk()`：若风险为 `high`，不进入工具规划与执行，直接记录 `high_risk_write_blocked` 并返回 `next_action="transfer_to_human"`、`needs_human_approval=True`、`degraded=True`。非高风险请求依次经过缺参澄清、工具执行与 Observation 构建：遇到工具 `timeout` 时记录 `retry_count = attempts - 1` 并返回超时兜底话术；捕获 `ModelServiceError` 时记录 `model_unavailable`，将模板兜底话术与工具已核验的 `observation.summary` 组合返回。`_session_state()` 统一输出 `tool_specs`、`observation` 与 `degradation`。
 
-`code/main.py` 创建 FastAPI 应用和 Agent；`code/api/routes.py` 提供 `/health`、`/capabilities` 和 `/chat`；`code/config/settings.py` 从项目根目录 `course.env` 或 `AGENT_COURSE_ENV` 指定位置读取配置；`code/agent_capabilities.json` 声明本版能力。`code/tools/contracts.py` 是课程占位模块，数据结构实际位于 `api/schemas.py`。
+`code/main.py` 创建 FastAPI 应用和 `Lesson21Agent`；`code/api/routes.py` 提供 `/health`、`/capabilities` 和 `/chat`；`code/config/settings.py` 从项目根目录 `course.env` 或 `AGENT_COURSE_ENV` 指定位置读取配置；`code/agent_capabilities.json` 开启 `degradation`、`risk_level` 与 `needs_human_approval`。
 
 ```text
 POST /chat
-  → 稳定知识：Hybrid RAG → citations → 回答
-  → 实时业务：识别意图 → 检查参数
-      → 缺订单号：返回 clarification，等待补充
-      → 参数齐全：ToolAction → ToolResult → Observation → 模型回答
-  → ChatResponse(tool_calls, next_action, session_state)
+  → 稳定知识：Hybrid RAG → citations → 模型回答（degraded=False）
+  → 实时业务：识别意图 → classify_risk()
+      → 高风险（refund_request / 赔偿补偿）：阻断写操作 → transfer_to_human
+      → 中低风险：缺订单号则 clarification；参数齐全则执行只读工具（timeout 可重试 1 次）
+          → 工具 timeout：模板降级（fallback_answer）
+          → 模型异常（ModelServiceError）：模板话术 + Observation 摘要
+          → 正常返回：基于 Observation 输出回复
+  → ChatResponse(risk_level, needs_human_approval, degraded, session_state)
 ```
 
 ### 沿用的知识检索与日志
 
-`code/rag/planning.py` 生成检索计划，`knowledge_base.py` 加载 `knowledge_chunks.json`，`index_cache.py` 管理索引与缓存，`hybrid_retrieval.py` 合并向量和关键词召回，`prompting.py` 构建引用及模型消息。`code/embeddings/client.py` 请求 Embedding，`code/models/llm_client.py` 生成稳定知识回答。RAG 证据通过 `citations` 表达，不伪装成工具 Observation。
+`code/rag/planning.py` 生成检索计划，`knowledge_base.py` 加载 `knowledge_chunks.json`，`index_cache.py` 管理索引与缓存，`hybrid_retrieval.py` 合并向量和关键词召回，`prompting.py` 构建引用及模型消息。`code/embeddings/client.py` 请求 Embedding，`code/models/llm_client.py` 生成稳定知识回答。RAG 证据通过 `citations` 表达，不伪装成工具 Observation，也不制造工具超时或高风险降级事件。
 
 `code/course_runtime/course_logging.py` 提供共享日志及工具执行观察，保留为项目内模块，支持直接运行 `python code/main.py`。
 
@@ -227,7 +244,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"20"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"21"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -236,24 +253,25 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在调试后台选择已加载真实订单上下文的用户。先问「我的物流到哪了」，应出现 `clarification`，且本轮 `tool_calls` 为空。再明确提供属于当前用户的真实订单号，观察 `tool_calls[0].observation` 的摘要、关键事实、省略字段和 `next_action`。
+在调试后台选择已加载真实订单上下文的用户：
 
-对照 `session_state.tool_calling.raw_payload_keys` 与 `observation`，理解内部结果和回答依据的区别。省略列表中出现 `trackingNo` 不代表返回了运单号的值。再看 `session_state.model_answer.used_model`，确认最终措辞是否来自真实模型。
-
-查询商品价格与库存时观察商品 Observation；询问通用活动规则时观察 `citations`。本版没有完整错误分类、重试、Hooks、MCP、Memory、Trace、HITL 或 Eval 平台，相关面板未启用属于课程能力边界。
+- **高风险写操作拦截**：发送「`SO20260602103000009-a1000009 直接退款，马上给我退钱`」或补偿诉求，应不产生 `tool_calls`，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`、`degraded=true`，且 `session_state.degradation.error_category` 为 `high_risk_write_blocked`。
+- **只读工具查询与模型降级**：用当前用户的真实订单号查询物流或退款进度，正常时 `tool_calls[0].attempts` 为 `1`、`degraded=false`。在消息中加入「模型抽风」触发课程故障注入时，`error_category` 变为 `model_unavailable`、`next_action="fallback_answer"`，且回复在模板话术之后保留工具已核验的 `observation.summary`。若业务接口发生超时，只读工具会自动重试一次（`attempts=2`、`retry_count=1`）后回退到 `timeout` 兜底话术。
+- **澄清、商品与稳定规则**：不带订单号问「我的物流到哪了」仍返回 `clarification`；查商品价格与库存观察商品 `Observation`；询问通用活动规则观察 `citations` 且 `degraded=false`。本版只标记 `needs_human_approval` 和转人工口径，尚未接入售后 Workflow、HITL 审批流、Hooks、MCP、Memory、Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py
-├── api/                  # HTTP 接口、请求响应和工具结果结构
-├── agents/               # Lesson20Agent 编排
+├── api/                  # HTTP 接口、请求响应、错误分类与降级状态结构
+├── agents/               # Lesson21Agent 编排
 ├── config/               # 配置读取
-├── tools/                # 规划、澄清、运行时上下文和工具执行
-├── integrations/         # 电商 HTTP 客户端
-├── observability/        # ToolResult → Observation
-├── models/               # 工具事实回答与稳定知识回答
+├── tools/                # 工具契约、风险分级、澄清、运行时上下文与受控重试执行
+├── integrations/         # 电商 HTTP 客户端与接口异常归类
+├── observability/        # ToolResult → Observation 压缩与错误透传
+├── degradation/          # 8 类错误兜底模板与模型故障降级
+├── models/               # 稳定知识聊天模型客户端
 ├── embeddings/           # Embedding 客户端
 ├── rag/                  # 稳定知识检索、引用和缓存
 ├── agent_capabilities.json
@@ -262,4 +280,4 @@ code/
 └── requirements.txt      # 独立项目依赖
 ```
 
-后端业务模块与第 20 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
+后端业务模块与第 21 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。

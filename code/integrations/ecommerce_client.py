@@ -1,13 +1,16 @@
-"""第 20 课：小哲电商后端只读客户端。实时订单、物流和商品事实必须从业务系统读取。"""
+"""第 21 课：小哲电商后端只读客户端。实时订单、物流和商品事实必须从业务系统读取。"""
 
 from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from api.schemas import ToolExecutionError
 from config.settings import DEFAULT_ECOMMERCE_BASE_URL
+from tools.runtime_context import order_user_id
 
 
 def ecommerce_base_url() -> str:
@@ -31,12 +34,27 @@ def ecommerce_get(
     delegated_user_id: str | None = None,
 ) -> dict[str, Any] | list[Any] | None:
     """调用小哲电商后端只读接口并返回 data 字段。"""
-    response = httpx.get(
-        f"{ecommerce_base_url()}{path}",
-        headers=delegated_service_headers(delegated_user_id),
-        timeout=5,
-    )
-    response.raise_for_status()
+    try:
+        base_url = ecommerce_base_url()
+        local_backend = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+        response = httpx.get(
+            f"{base_url}{path}",
+            headers=delegated_service_headers(delegated_user_id),
+            timeout=5,
+            trust_env=not local_backend,
+        )
+        response.raise_for_status()
+    except httpx.TimeoutException as error:
+        raise ToolExecutionError("timeout", "业务接口查询超时。") from error
+    except httpx.HTTPStatusError as error:
+        status_code = error.response.status_code
+        if status_code == 404:
+            raise ToolExecutionError("not_found", "业务接口没有查到对应记录。") from error
+        if status_code == 403:
+            raise ToolExecutionError("forbidden", "当前用户无权查看这条业务记录。") from error
+        raise ToolExecutionError("model_unavailable", "业务接口暂时不可用。") from error
+    except httpx.RequestError as error:
+        raise ToolExecutionError("model_unavailable", "业务接口暂时不可用。") from error
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return None
@@ -44,28 +62,20 @@ def ecommerce_get(
 
 def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
     """执行 order_fact_from_ecommerce 对应的课程逻辑。"""
-    try:
-        order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
-    except Exception:
-        return None, True
+    order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
     if not isinstance(order, dict):
         return None, True
-    return order, str(order.get("userId") or "") == current_user_id
+    owner = order_user_id(order)
+    return order, not owner or owner == current_user_id
 
 def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
     """执行 logistics_fact_from_ecommerce 对应的课程逻辑。"""
-    try:
-        logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
-    except Exception:
-        return None
+    logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
     return logistics if isinstance(logistics, dict) else None
 
 def product_catalog_from_ecommerce() -> list[dict[str, Any]]:
     """执行 product_catalog_from_ecommerce 对应的课程逻辑。"""
-    try:
-        products = ecommerce_get("/api/products")
-    except Exception:
-        return []
+    products = ecommerce_get("/api/products")
     if not isinstance(products, list):
         return []
     return [product for product in products if isinstance(product, dict)]

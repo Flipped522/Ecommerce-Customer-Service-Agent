@@ -1,4 +1,4 @@
-"""第 20 课：运行时上下文整理。这里把页面带入的当前用户订单转成工具可用的安全事实。"""
+"""第 21 课：运行时上下文整理。这里把页面带入的当前用户订单转成工具可用的安全事实。"""
 
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ def order_no(order: dict[str, Any]) -> str:
 def order_status(order: dict[str, Any]) -> str:
     """从不同字段命名中提取统一订单状态。"""
     return str(order.get("status") or order.get("orderStatus") or "").strip()
+
+def order_user_id(order: dict[str, Any]) -> str:
+    """从订单事实中提取所属用户 ID。"""
+    return str(order.get("userId") or order.get("user_id") or "").strip()
 
 def item_summary(order: dict[str, Any]) -> list[str]:
     """整理订单商品摘要，供澄清候选展示。"""

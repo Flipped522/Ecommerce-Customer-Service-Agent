@@ -1,4 +1,4 @@
-"""第 20 课沿用的聊天模型适配器，用于稳定知识 RAG 回答。"""
+"""第 21 课沿用的聊天模型适配器，用于稳定知识 RAG 回答。"""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def generate_stable_rag_answer(messages: list[dict[str, str]]) -> StableRagAnswe
             )
         return StableRagAnswerResult(answer=answer, used_model=True, model_name=config.model)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        # 第 20 课新增 Observation，不提前引入第 21 课的错误降级策略。
+        # 第 21 课的正式降级策略处理实时工具链路；稳定 RAG 只标记模型回答边界。
         return StableRagAnswerResult(
             answer=STABLE_RAG_MODEL_UNAVAILABLE_ANSWER,
             used_model=False,

@@ -1,4 +1,4 @@
-"""第 20 课：Agent 编排层。每一课只在这里串起已学到的模块能力。"""
+"""第 21 课：Agent 编排层。每一课只在这里串起已学到的模块能力。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from typing import Any
 
 from api.schemas import *
 from config.settings import load_course_env
-from models.answer_client import compose_grounded_answer
 from models.llm_client import generate_stable_rag_answer
 from rag.hybrid_retrieval import is_low_confidence, retrieve_knowledge
 from rag.index_cache import get_knowledge_index
@@ -20,17 +19,18 @@ from tools.contracts import *
 from tools.planning import *
 from tools.tool_runtime import *
 from observability.observation import *
+from degradation.fallbacks import *
 
 
 def is_stable_knowledge_request(user_message: str) -> bool:
-    """识别不需要实时业务工具的稳定知识问题。"""
+    """识别不需要实时业务工具和降级重试的稳定知识问题。"""
     stable_terms = ["活动", "优惠", "券", "满减", "折扣", "叠加", "售后规则", "发货规则"]
     realtime_terms = ["订单", "物流", "快递", "退款进度", "库存", "价格", "多少钱"]
     return any(term in user_message for term in stable_terms) and not any(term in user_message for term in realtime_terms)
 
 
 def run_stable_rag(request: ChatRequest) -> tuple[str, Intent, list[Citation], dict[str, Any]]:
-    """稳定知识问题继续走 RAG，不进入工具 Observation 路径。"""
+    """稳定知识问题继续走 RAG；工具错误降级只处理实时工具链路。"""
     intent = classify_rag_intent(request.user_message)
     plan = pre_retrieval_plan(request, intent)
     index = get_knowledge_index()
@@ -62,19 +62,8 @@ def run_stable_rag(request: ChatRequest) -> tuple[str, Intent, list[Citation], d
     }
 
 
-def build_answer(clarification: ClarificationRequest | None, observation: Observation | None) -> str:
-    """根据澄清状态或工具结果组织用户可读回答。"""
-    if clarification:
-        choices = "；".join(f"{candidate.value}（{candidate.hint}）" for candidate in clarification.candidates)
-        return f"{clarification.message} {choices}"
-    if observation and observation.status == "success":
-        return f"我把工具结果压缩后再回答：{observation.summary}"
-    if observation:
-        return f"工具没有返回可用事实：{observation.summary}"
-    return "我没有识别到需要调用的实时业务工具。"
-
-class Lesson20Agent:
-    """ToolResult 与 Observation 版 Agent。"""
+class Lesson21Agent:
+    """错误分类与降级版 Agent。"""
 
     def __init__(self) -> None:
         """执行 __init__ 对应的课程逻辑。"""
@@ -88,6 +77,7 @@ class Lesson20Agent:
         message_count = self._message_count_by_session[request.session_id]
         if is_stable_knowledge_request(request.user_message):
             answer, intent, citations, rag_state = run_stable_rag(request)
+            degradation = DegradationState(degraded=False, error_category="none")
             return ChatResponse(
                 session_id=request.session_id,
                 answer=answer,
@@ -96,13 +86,16 @@ class Lesson20Agent:
                 tool_calls=[],
                 clarification=None,
                 next_action="answer_user",
+                risk_level="low",
+                needs_human_approval=False,
+                degraded=False,
                 reasoning_summary=[
                     "稳定知识问题沿用 Hybrid RAG 和 citations。",
-                    "第 20 课新增的 ToolResult/Observation 只压缩实时工具结果。",
-                    "RAG 命中不伪装成工具 Observation，避免混淆事实来源。",
+                    "第 21 课新增的错误分类与降级只处理实时工具、模型回答和高风险动作。",
+                    "活动规则命中 RAG 时不制造工具超时或高风险降级事件。",
                 ],
                 session_state={
-                    "agent_version": "lesson-20-tool-result-observation",
+                    "agent_version": "lesson-21-error-degradation",
                     "message_count": message_count,
                     "runtime_context": {
                         "user_id": request.runtime_user_id,
@@ -112,51 +105,104 @@ class Lesson20Agent:
                         "page_context": public_runtime_context(request),
                     },
                     "rag": rag_state,
-                    "model_answer": rag_state["model_answer"],
                     "tool_calling": {
+                        "tool_specs": [spec.model_dump() for spec in TOOL_SPECS.values()],
                         "clarification": None,
                         "planned_action": None,
-                        "tool_result_status": None,
-                        "raw_payload_keys": [],
                         "observation": None,
                         "skip_reason": "stable_knowledge_routed_to_rag",
                     },
-                    "next_gap": "Observation 已经能压缩工具结果，但工具超时、模型服务不可用和高风险动作还需要错误分类与降级策略。",
+                    "degradation": degradation.model_dump(),
+                    "next_gap": "错误降级能兜住系统不稳，但商品咨询还需要把实时库存价格和稳定知识一起组织成答案。",
                 },
             )
         intent = classify_intent(request.user_message)
         log_course_event("INTENT_CLASSIFIED", "已识别实时业务意图", teaching=True, intent=intent)
+        risk_level = classify_risk(intent, request.user_message)
+
+        if risk_level == "high":
+            degradation = DegradationState(degraded=True, error_category="high_risk_write_blocked", fallback_message=fallback_answer("high_risk_write_blocked"))
+            session_state = self._session_state(request, message_count, None, None, None, degradation)
+            return ChatResponse(
+                session_id=request.session_id,
+                answer=degradation.fallback_message or "",
+                intent=intent,
+                citations=[],
+                tool_calls=[],
+                next_action="transfer_to_human",
+                risk_level=risk_level,
+                needs_human_approval=True,
+                degraded=True,
+                reasoning_summary=["高风险写操作不能由模型或普通工具直接执行。", "当前只返回转人工口径，不启动审批流程。"],
+                session_state=session_state,
+            )
+
         clarification = pre_tool_clarification(request, intent)
         action = None if clarification else plan_tool_action(request, intent)
         log_course_event("TOOL_PLANNED", "工具动作与前置澄清已确定", teaching=True, tool_name=getattr(action, "tool_name", None), needs_clarification=clarification is not None)
         tool_result = execute_tool_action(action, request) if action else None
         if tool_result:
-            log_course_event("TOOL_RESULT", "工具执行结束，原始结果仅进入治理层", teaching=True, status=tool_result.status, attempts=getattr(tool_result, "attempts", 1))
+            log_course_event("TOOL_RESULT", "工具调用已结束", teaching=True, status=tool_result.status, attempts=tool_result.attempts, error_category=tool_result.error_category)
         observation = build_observation(tool_result) if tool_result else None
         if observation:
-            log_course_event("OBSERVATION_BUILT", "ToolResult 已压缩为安全 Observation", teaching=True, status=observation.status, next_action=observation.next_action, observation_summary=observation.summary)
+            log_course_event("OBSERVATION_BUILT", "工具结果已治理为 Observation", teaching=True, status=observation.status, next_action=observation.next_action)
+        degradation = DegradationState(degraded=False, error_category="none")
+        answer = "我没有识别到需要调用的实时业务工具。"
+        if clarification:
+            answer = f"{clarification.message} " + "；".join(f"{candidate.value}（{candidate.hint}）" for candidate in clarification.candidates)
+        elif observation:
+            if observation.status == "error" and observation.error_category == "timeout":
+                degradation = DegradationState(
+                    degraded=True,
+                    error_category="timeout",
+                    retry_count=(tool_result.attempts - 1) if tool_result else 0,
+                    fallback_message=fallback_answer("timeout"),
+                )
+                log_course_event("DEGRADATION_APPLIED", "工具超时，已进入可解释降级", teaching=True, error_category=degradation.error_category, retry_count=degradation.retry_count)
+                answer = degradation.fallback_message or ""
+            else:
+                try:
+                    answer = compose_model_answer(observation, request.user_message)
+                except ModelServiceError:
+                    degradation = DegradationState(degraded=True, error_category="model_unavailable", fallback_message=fallback_answer("model_unavailable"))
+                    answer = f"{degradation.fallback_message} {observation.summary}"
+
         next_action: NextAction = "ask_clarification" if clarification else observation.next_action if observation else "fallback_answer"
-        log_course_event("NEXT_ACTION", "已根据 Observation 决定下一步", teaching=True, next_action=next_action)
-        tool_calls = [ToolCallRecord(action=action, observation=observation)] if action and observation else []
-        deterministic_answer = build_answer(clarification, observation)
-        skip_reason = "clarification_required" if clarification else "missing_observation"
-        model_answer = compose_grounded_answer(
-            user_message=request.user_message,
-            deterministic_answer=deterministic_answer,
-            facts={
-                "clarification": clarification,
-                "planned_action": action,
-                "tool_result_status": tool_result.status if tool_result else None,
-                "observation": observation,
-                "next_action": next_action,
-                "runtime_context": public_runtime_context(request),
-            },
-            skip_model=clarification is not None or observation is None,
-            skip_reason=skip_reason,
+        if degradation.degraded and degradation.error_category in {"timeout", "model_unavailable"}:
+            next_action = "fallback_answer"
+        tool_calls = [ToolCallRecord(action=action, observation=observation, attempts=tool_result.attempts)] if action and observation and tool_result else []
+        session_state = self._session_state(request, message_count, clarification, action, observation, degradation)
+        return ChatResponse(
+            session_id=request.session_id,
+            answer=answer,
+            intent=intent,
+            citations=[],
+            tool_calls=tool_calls,
+            clarification=clarification,
+            next_action=next_action,
+            risk_level=risk_level,
+            needs_human_approval=False,
+            degraded=degradation.degraded,
+            reasoning_summary=[
+                "后端先区分只读查询和高风险写操作。",
+                "只读工具超时可以重试一次，仍失败就降级，不编造业务事实。",
+                "高风险退款、取消和补偿只给转人工口径，不在本课实现审批流。",
+            ],
+            session_state=session_state,
         )
 
-        session_state = {
-            "agent_version": "lesson-20-tool-result-observation",
+    def _session_state(
+        self,
+        request: ChatRequest,
+        message_count: int,
+        clarification: ClarificationRequest | None,
+        action: ToolAction | None,
+        observation: Observation | None,
+        degradation: DegradationState,
+    ) -> dict[str, Any]:
+        """整理观察台需要展示的课程状态。"""
+        return {
+            "agent_version": "lesson-21-error-degradation",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -166,34 +212,18 @@ class Lesson20Agent:
                 "page_context": public_runtime_context(request),
             },
             "tool_calling": {
+                "tool_specs": [spec.model_dump() for spec in TOOL_SPECS.values()],
                 "clarification": clarification.model_dump() if clarification else None,
                 "planned_action": action.model_dump() if action else None,
-                "tool_result_status": tool_result.status if tool_result else None,
-                "raw_payload_keys": list(tool_result.raw_payload.keys()) if tool_result else [],
                 "observation": observation.model_dump() if observation else None,
             },
-            "model_answer": model_answer.model_dump(),
-            "next_gap": "Observation 已经能压缩工具结果，但工具超时、模型服务不可用和高风险动作还需要错误分类与降级策略。",
+            "degradation": degradation.model_dump(),
+            "next_gap": "错误降级能兜住系统不稳，但商品咨询还需要把实时库存价格和稳定知识一起组织成答案。",
         }
-        return ChatResponse(
-            session_id=request.session_id,
-            answer=model_answer.answer,
-            intent=intent,
-            citations=[],
-            tool_calls=tool_calls,
-            clarification=clarification,
-            next_action=next_action,
-            reasoning_summary=[
-                "工具先返回内部 ToolResult。",
-                "后端把 ToolResult 压缩成给模型和用户都更安全的 Observation。",
-                "Observation 只保留摘要、关键 facts、被省略字段和下一步动作。",
-            ],
-            session_state=session_state,
-        )
 
 def health() -> dict[str, str]:
     """返回当前课程后端健康状态。"""
-    return {"status": "ok", "lesson": "20"}
+    return {"status": "ok", "lesson": "21"}
 
 def capabilities() -> dict[str, Any]:
     """返回当前课程的能力开关。"""

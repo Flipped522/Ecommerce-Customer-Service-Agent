@@ -1,4 +1,4 @@
-"""第 20 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
+"""第 21 课：请求、响应与课程状态模型。把类型集中放在这里，是从单文件脚本迈向接口契约的第一步。"""
 
 from __future__ import annotations
 
@@ -21,11 +21,25 @@ Intent = Literal[
 ]
 
 ToolStatus = Literal["success", "error", "skipped"]
+
+NextAction = Literal["answer_user", "ask_clarification", "fallback_answer", "transfer_to_human"]
+
+RiskLevel = Literal["low", "medium", "high"]
+
+ErrorCategory = Literal[
+    "none",
+    "timeout",
+    "validation_error",
+    "not_found",
+    "forbidden",
+    "business_error",
+    "model_unavailable",
+    "system_error",
+    "high_risk_write_blocked",
+]
 KnowledgeTopic = Literal["promotion", "product", "after_sale", "shipping", "faq"]
 RetrievalScene = Literal["promotion", "after_sale", "shipping", "product", "unknown"]
 KnowledgeStatus = Literal["current", "expired", "reference"]
-
-NextAction = Literal["answer_user", "ask_clarification", "fallback_answer"]
 
 class ChatRequest(BaseModel):
     """ChatRequest 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -39,6 +53,15 @@ class ChatRequest(BaseModel):
     debug: bool = True
     runtime_context: dict[str, Any] | None = None
 
+class ToolSpec(BaseModel):
+    """ToolSpec 课程对象，承载本课逐步长出的 Agent 能力。"""
+    name: str
+    description: str
+    required: list[str]
+    parameters_schema: dict[str, str]
+    read_only: bool
+    risk_level: RiskLevel
+
 class ToolAction(BaseModel):
     """ToolAction 课程对象，承载本课逐步长出的 Agent 能力。"""
     tool_name: str
@@ -50,6 +73,8 @@ class ToolResult(BaseModel):
     tool_name: str
     status: ToolStatus
     raw_payload: dict[str, Any]
+    attempts: int = 1
+    error_category: ErrorCategory = "none"
 
 class Observation(BaseModel):
     """Observation 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -59,11 +84,13 @@ class Observation(BaseModel):
     facts: dict[str, Any] = Field(default_factory=dict)
     omitted_fields: list[str] = Field(default_factory=list)
     next_action: NextAction
+    error_category: ErrorCategory = "none"
 
 class ToolCallRecord(BaseModel):
     """ToolCallRecord 课程对象，承载本课逐步长出的 Agent 能力。"""
     action: ToolAction
     observation: Observation
+    attempts: int
 
 class ClarificationCandidate(BaseModel):
     """ClarificationCandidate 课程对象，承载本课逐步长出的 Agent 能力。"""
@@ -131,6 +158,13 @@ class RetrievalCacheEntry(BaseModel):
     hits: list[KnowledgeHit]
     retrieval_debug: dict[str, Any]
 
+class DegradationState(BaseModel):
+    """DegradationState 课程对象，承载本课逐步长出的 Agent 能力。"""
+    degraded: bool
+    error_category: ErrorCategory
+    retry_count: int = 0
+    fallback_message: str | None = None
+
 class ChatResponse(BaseModel):
     """ChatResponse 课程对象，承载本课逐步长出的 Agent 能力。"""
     session_id: str
@@ -140,5 +174,19 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallRecord]
     clarification: ClarificationRequest | None = None
     next_action: NextAction
+    risk_level: RiskLevel
+    needs_human_approval: bool
+    degraded: bool
     reasoning_summary: list[str]
     session_state: dict[str, Any]
+
+class ToolExecutionError(Exception):
+    """ToolExecutionError 课程对象，承载本课逐步长出的 Agent 能力。"""
+    def __init__(self, category: ErrorCategory, message: str) -> None:
+        """执行 __init__ 对应的课程逻辑。"""
+        super().__init__(message)
+        self.category = category
+
+class ModelServiceError(Exception):
+    """ModelServiceError 课程对象，承载本课逐步长出的 Agent 能力。"""
+    pass

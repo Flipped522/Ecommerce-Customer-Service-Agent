@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-20-tool-result-observation",
-    "number": 20,
-    "title": "工具结果不能原样塞回模型，不然上下文又爆了｜ToolResult 与 Observation",
-    "summary": "当前版本读取真实电商业务事实，把内部 ToolResult 压缩成 Observation，再由真实大模型基于安全 Observation 生成最终回复。"
+    "id": "lesson-21-error-degradation",
+    "number": 21,
+    "title": "模型服务抽风、工具超时，客服不能一起瘫｜错误分类与降级",
+    "summary": "当前版本在真实电商业务事实读取链路上增加错误分类、只读工具超时重试、模板兜底、高风险写操作阻断、risk_level 和 needs_human_approval。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-20-tool-result-observation"
+    "version": "lesson-21-error-degradation"
   },
   "endpoints": {
     "health": true,
@@ -21,8 +21,6 @@
     "chat": true,
     "runtime_context": true,
     "reasoning_summary": true,
-    "real_llm_answer": true,
-    "grounded_model_answer": true,
     "structured_intent": true,
     "rag_citations": true,
     "rag_index_cache": true,
@@ -32,7 +30,9 @@
     "tool_clarification": true,
     "tool_observation": true,
     "next_action": true,
-    "degradation": false,
+    "degradation": true,
+    "risk_level": true,
+    "needs_human_approval": true,
     "workflow": false,
     "human_approval": false,
     "memory": false,
@@ -42,9 +42,8 @@
     "cost_summary": false
   },
   "disabled_reasons": {
-    "degradation": "工具错误分类和降级在第 21 课出现。",
-    "workflow": "售后工作流还没有接入。",
-    "human_approval": "HITL 人工确认还没有接入。",
+    "workflow": "当前只做降级和转人工口径，不实现售后工作流。",
+    "human_approval": "当前只标记 needs_human_approval，不实现 HITL 审批。",
     "memory": "多轮记忆还没有接入。",
     "hooks": "Hooks 治理还没有接入。",
     "trace": "Trace 公开轨迹还没有接入。",

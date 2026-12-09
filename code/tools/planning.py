@@ -1,4 +1,4 @@
-"""第 20 课：工具规划与澄清判断。这里决定要不要调用工具、缺什么参数、是否需要先问用户。"""
+"""第 21 课：工具规划与澄清判断。这里决定要不要调用工具、缺什么参数、是否需要先问用户。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from integrations.ecommerce_client import *
 
 def classify_intent(user_message: str) -> Intent:
     """用课程规则识别本轮客服意图。"""
+    if any(term in user_message for term in ["直接退款", "给我退钱", "马上退款", "取消并退款"]):
+        return "refund_request"
     if any(term in user_message for term in ["退款进度", "退款到哪", "退到哪"]):
         return "refund_status_query"
     if any(term in user_message for term in ["物流", "快递", "订单", "发货", "到哪"]):
@@ -20,6 +22,14 @@ def classify_intent(user_message: str) -> Intent:
     if any(term in user_message for term in ["库存", "价格", "多少钱", "耳机", "推荐"]):
         return "product_consult"
     return "unknown"
+
+def classify_risk(intent: Intent, user_message: str) -> RiskLevel:
+    """判断本轮是否触及退款、补偿等高风险动作。"""
+    if intent == "refund_request" or any(term in user_message for term in ["赔偿", "补偿", "直接退"]):
+        return "high"
+    if intent == "refund_status_query":
+        return "medium"
+    return "low"
 
 def extract_order_id(user_message: str) -> str | None:
     """从用户消息中提取订单号。"""
@@ -54,8 +64,8 @@ def plan_tool_action(request: ChatRequest, intent: Intent) -> ToolAction | None:
     if intent == "order_query" and order_id:
         return ToolAction(tool_name="get_order_logistics", arguments={"order_id": order_id}, reason="用户已提供订单号，可以查询物流工具。")
     if intent == "refund_status_query" and order_id:
-        return ToolAction(tool_name="get_refund_status", arguments={"order_id": order_id}, reason="用户已提供订单号，可以查询退款进度。")
+        return ToolAction(tool_name="get_refund_status", arguments={"order_id": order_id}, reason="用户只询问退款进度，可以调用只读查询工具。")
     sku = extract_sku(request.user_message)
     if intent == "product_consult" and sku:
-        return ToolAction(tool_name="get_product_inventory", arguments={"sku": sku}, reason="用户询问商品价格或库存，可以查询商品工具。")
+        return ToolAction(tool_name="get_product_inventory", arguments={"sku": sku}, reason="用户询问商品库存或价格，可以调用商品工具。")
     return None

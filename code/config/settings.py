@@ -1,4 +1,4 @@
-"""第 20 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
+"""第 21 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
 
 from __future__ import annotations
 
