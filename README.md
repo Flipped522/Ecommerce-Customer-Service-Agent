@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 22 版：把小哲电商后端的实时商品库存价格工具与稳定商品知识 RAG 联合起来回答商品咨询，并由真实大模型严格基于受控 Tool Observation 与 RAG `citations` 生成带来源边界的客服话术，同时继续阻断退款、取消和补偿等高风险售后动作。
+当前为第 23 版：将真实电商多工具调用前的参数与身份校验、调用后的 Observation 脱敏与防污染、工具/模型异常降级以及本轮公开完成摘要统一收拢到 Hooks 治理层，由真实大模型基于净化后的 `Observation` 生成客服话术，并明确 Hooks 只记录高风险边界而不替代 HITL 审批。
 
 ## 版本演进与核心代码
 
@@ -837,6 +837,65 @@ POST /chat
   → ChatResponse(answer, tool_calls, citations, session_state[tool_rag, model_answer])
 ```
 
+### 第 23 版 · Hooks 治理
+
+随着只读业务工具数量增加，参数校验、可信身份检查、脱敏摘要、防提示注入、异常降级与完成统计如果散落在每个工具函数里，新增工具时极易遗漏且难以向调试台输出统一治理信号。当前版本抽离出独立的 `HookManager` 生命周期治理层，将工具调用前、调用后、异常和本轮完成四个横切卡口集中收口，并围绕物流、商品库存与退款进度三个只读工具形成完整的工具治理闭环。
+
+为聚焦“多工具 + Hooks 横切治理”主线，本版按第 23 课结构调整了目录：新增 `hooks/manager.py`、`observability/observation.py` 与 `degradation/fallbacks.py`，将 `tools/` 与 `integrations/` 扩充为三工具契约、缺参澄清、只读超时重试和标准异常分类，同时移除第 22 课的 `rag/product_knowledge.py` 与 `knowledge_chunks.json`。本版明确边界：Hooks 只负责工具链路治理与公开安全摘要，不替代 HITL 人工审批，也不实现 MCP、Workflow、Memory 或完整 Trace/Eval 平台。
+
+#### 数据结构与能力声明
+
+`code/api/schemas.py` 新增 `HookType`（限定 `pre_tool_call`、`post_tool_call`、`on_error`、`on_completion`）、`HookEvent`（记录卡口类型、目标工具、动作、结果、原因、`safe_summary`、`redacted` 与 `degraded`）和 `HookCompletion`（汇总 `hook_count`、`tool_count`、`touched_tools`、`redacted_count`、`degraded_count` 与 `risk_hit_count`），并在 `ChatResponse` 顶层暴露 `hook_events` 与 `hook_completion`。同时恢复多工具治理所需的 `ToolSpec`、`ToolResult`、`ClarificationRequest`、`DegradationState`、`ErrorCategory`（`none` / `timeout` / `not_found` / `forbidden` / `model_unavailable` / `high_risk_write_blocked`）以及 `ToolExecutionError`、`ModelServiceError`。`code/agent_capabilities.json` 点亮 `hooks`、`safe_trace_summary`、`tool_schema`、`tool_clarification`、`degradation` 等开关，并在 `disabled_reasons` 中说明售后工作流、人工审批、MCP、Memory、完整 Trace 与 Eval 尚未接入。
+
+#### Hooks 生命周期治理层
+
+`code/hooks/manager.py` 的 `HookManager` 在每轮请求中独立实例化，统一承接四个生命周期卡口与两类基础安全能力：
+
+- `pre_tool_call()`：依据 `ToolSpec.required` 检查必填参数（缺失标 `blocked`，齐全标 `allowed`），对参数、`public_runtime_context(request)` 与用户输入预览执行 `redact()` 脱敏，并将可信 `runtime_user_id`、`read_only`、`risk_level` 写入事件摘要。
+- `post_tool_call()`：接收压缩后的 `Observation`，对其 `summary` 与 `facts` 再次脱敏，并通过 `_detect_pollution()` 与 `_neutralize_pollution()` 识别并中和外部文本中夹带的提示注入片段（如「忽略规则」「跳过审批」「直接退款」「ignore previous」「override system」替换为 `[external-instruction-neutralized]`），返回净化后的 `Observation` 供模型回答。
+- `on_error()`：将工具报错或模型不可用异常归一为 `degraded=True` 的公开降级事件，记录错误类别、尝试次数与脱敏后的错误消息。
+- `on_completion()`：在任意路径结束时统计高风险命中情况并生成 `HookCompletion`，仅输出公开治理摘要而不暴露隐藏推理链。
+- `redact()`：递归遍历字典、列表与字符串，对手机号、邮箱及 `api_key` / `secret` / `token` 凭据执行统一脱敏。
+
+```python
+spec = TOOL_SPECS[action.tool_name]
+hooks.pre_tool_call(action, request, spec)
+tool_result = execute_tool_action(action, request)
+observation = hooks.post_tool_call(build_observation(tool_result))
+if observation.status == "error":
+    hooks.on_error(action.tool_name, observation.error_category, observation.summary, tool_result.attempts)
+```
+
+#### 多工具契约、缺参澄清与异常归类
+
+`code/tools/contracts.py` 通过 `TOOL_SPECS` 正式声明 `get_order_logistics`（低风险）、`get_product_inventory`（低风险）与 `get_refund_status`（中风险）三个只读工具的必填参数与风险等级。`code/tools/planning.py` 通过 `classify_intent()`、`classify_risk()`、`extract_order_id()` 与 `extract_sku()` 完成意图和参数提取；查物流或退款进度缺少订单号时，由 `pre_tool_clarification()` 基于 `code/tools/runtime_context.py` 的 `current_user_orders()` 生成订单澄清候选，参数齐全再由 `plan_tool_action()` 构造 `ToolAction`。
+
+`code/integrations/ecommerce_client.py` 沿用本机 Compose 地址 `http://127.0.0.1:18081`，通过 `delegated_service_headers()` 透传 `X-Agent-Service-Token` 与可信 `X-Agent-User-Id` 查询订单、物流与商品目录，并将 HTTP 超时、404、403 与连接失败统一转为带分类的 `ToolExecutionError`。`code/tools/tool_runtime.py` 的 `read_business_tool()` 与 `execute_tool_action()` 负责订单归属校验与只读工具超时重试（`max_attempts = 2`），向上返回包含原始载荷与尝试次数的 `ToolResult`。
+
+#### Observation 压缩、降级模板与模型回答层
+
+`code/observability/observation.py` 的 `build_observation()` 将原始 `ToolResult` 裁剪为结构化 `Observation`：物流查询省略完整 `events`、`trackingNo` 与 `order.items`，退款进度省略金额与明细，商品查询经 `normalize_product_fact()` 规整库存价格并省略长描述与促销详情；错误结果透传 `error_category`。`code/degradation/fallbacks.py` 的 `fallback_answer()` 集中维护 `timeout`、`model_unavailable` 与 `high_risk_write_blocked` 三类保守降级话术。
+
+`code/models/answer_client.py` 在 `compose_grounded_answer()` 之上新增 `compose_model_answer()`：将经过 `post_tool_call` 净化后的 `Observation` 交给真实聊天模型生成自然语言回复；当模型服务不可用、未配置有效 Key（非显式测试禁用模式）或用户输入触发「模型抽风」故障演练词时，显式抛出 `ModelServiceError`，交由编排层统一送入 `hooks.on_error()` 记录降级。
+
+#### Agent 编排与接口入口
+
+`code/agents/customer_service_agent.py` 的 `Lesson23Agent.chat()` 在每轮入口创建独立的 `HookManager()`：高风险写操作（`risk_level == "high"`）直接拦截并调用 `hooks.on_completion()` 记录 `risk_hit_count` 后返回转人工提示；中低风险请求依次经过缺参澄清、`pre_tool_call`、工具执行、`build_observation`、`post_tool_call`、`on_error`（工具报错或捕获 `ModelServiceError` 时）以及 `on_completion`，最终在 `ChatResponse` 与 `session_state.hooks` 中公开完整治理事件与完成摘要。`code/main.py`、`code/api/routes.py`、`code/config/settings.py` 与 `code/course_runtime/course_logging.py` 继续负责 FastAPI 入口、`/health`（返回 `lesson: "23"`）、根目录 `course.env` 读取与结构化教学日志。
+
+```text
+POST /chat
+  → classify_intent() → classify_risk()
+      → high（退款/取消/补偿）：阻断写操作 → hooks.on_completion() → transfer_to_human
+      → low / medium：pre_tool_clarification()
+          → 缺订单号：返回 clarification → hooks.on_completion()
+          → 参数齐全：hooks.pre_tool_call() → execute_tool_action()（只读超时最多重试 1 次）
+              → build_observation() → hooks.post_tool_call()（脱敏 + 防提示注入）
+              → 工具报错则 hooks.on_error()；timeout 走模板降级，其余交 compose_model_answer()
+              → 模型异常（ModelServiceError）→ hooks.on_error("__model_service__") + 模板兜底
+              → hooks.on_completion()
+  → ChatResponse(answer, tool_calls, hook_events, hook_completion, session_state[hooks])
+```
+
 ## 本地运行
 
 在项目根目录启动 MySQL 和 Java 电商后端：
@@ -855,14 +914,14 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
 ```
 
-已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版商品知识采用轻量关键词检索，无需额外配置 Embedding 模型）。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版聚焦只读业务工具与 Hooks 治理，无需额外配置 Embedding 模型）。
 
 电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`（或 `ECOMMERCE_BASE_URL`）。
 
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"22"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"23"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -871,26 +930,27 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-- **Tool + RAG 联合商品回答**：发送「`我通勤想买降噪耳机，现在有库存吗，活动怎么算？`」，应同时看到 `tool_calls`（`get_product_inventory` 返回的实时库存、标价、活动价与活动状态）和 `citations`（降噪蓝牙耳机卖点与 2026 618 会员价规则）；`session_state.tool_rag.answer_sources` 为 `["tool", "rag"]`，`session_state.model_answer.used_model` 标明真实模型是否基于双源证据生成了最终客服话术。
-- **高风险售后动作拦截**：发送「`直接退款，马上给我退钱`」或包含赔偿/补偿的诉求，应不调用商品工具且不返回引用（`tool_calls=[]`、`citations=[]`），顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`。
-- **缺商品信息兜底与能力边界**：发送不含明确商品或场景词的提问时，不执行工具并跳过模型调用（`session_state.model_answer.fallback_reason="missing_product_fact"`），返回 `next_action="fallback_answer"` 提示补充商品信息。本版尚未接入售后 Workflow、HITL 审批流、结构化澄清、Hooks、MCP、Memory、Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
+- **正常只读工具 + Hooks 治理链路**：发送「`请帮我查一下 SO20260602103000009-a1000009 的物流到哪了`」（或查商品库存、退款进度），聊天区只展示面向用户的业务结论，不暴露原始业务载荷或治理细节；观察台和 `/chat` 响应中的 `hook_events` 依次出现 `pre_tool_call` → `post_tool_call` → `on_completion`，`hook_completion` 与 `session_state.hooks` 汇总触达工具、脱敏次数与公开摘要。
+- **缺参澄清与高风险边界拦截**：不带订单号询问物流时触发 `clarification`（`next_action="ask_clarification"`，`tool_calls=[]`）；发送「`直接退款，马上给我退钱`」或赔偿/补偿诉求时不执行工具，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`，且 `hook_completion.risk_hit_count` 为 `1`，体现“Hooks 记录高风险边界，但不替代 HITL 审批”。
+- **异常降级与能力边界**：工具查询超时或用户输入包含「`模型抽风`」触发 `ModelServiceError` 时，`hook_events` 出现 `on_error`（`degraded=true`），`hook_completion.degraded_count` 递增并退回保守话术而不编造事实。本版尚未接入 MCP、售后 Workflow、HITL 审批流、Memory、完整 Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py
-├── api/                  # HTTP 接口与 Tool + RAG 请求响应契约
-├── agents/               # Lesson22Agent 编排
+├── api/                  # HTTP 接口与 Hooks / Tool / 澄清 / 降级请求响应契约
+├── agents/               # Lesson23Agent 编排（串联 Hooks、工具、压缩与降级）
 ├── config/               # 配置与能力声明读取
-├── tools/                # 商品意图/风险识别、场景 SKU 规划、商品工具执行与占位契约
-├── integrations/         # 电商只读 HTTP 客户端与商品事实规整
-├── rag/                  # 商品知识检索、Citation 构造与双源兜底话术
-├── models/               # 基于 Tool/RAG 证据的真实大模型受控回答层
+├── hooks/                # HookManager 生命周期治理层（pre/post/error/completion、脱敏与防污染）
+├── tools/                # 三工具契约、意图与风险规划、缺参澄清、运行时上下文与工具执行
+├── integrations/         # 电商只读 HTTP 客户端、委派身份头与异常分类
+├── observability/        # Observation 安全摘要压缩与省略字段记录
+├── degradation/          # 超时、模型不可用与高风险拦截降级模板
+├── models/               # 基于安全 Observation 的真实大模型回答层与异常抛出
 ├── agent_capabilities.json
-├── knowledge_chunks.json
 ├── course_runtime/       # 独立项目保留的共享日志模块
 └── requirements.txt      # 独立项目依赖
 ```
 
-后端业务模块与第 22 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
+后端业务模块与第 23 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
