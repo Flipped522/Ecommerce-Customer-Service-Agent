@@ -2,149 +2,723 @@
 
 当前为第 21 版：在真实电商业务事实读取链路上增加错误分类、只读工具超时重试、模板兜底与高风险写操作前置拦截，并通过 `risk_level`、`needs_human_approval` 和 `degraded` 公开处理边界。订单、物流和商品事实来自电商后端或当前用户运行时上下文；稳定规则继续走 Hybrid RAG 与 citations。
 
-## 版本演进
+## 版本演进与核心代码
 
 ### 第 1 版 · 模型接入
 
-- **解决的问题**　先验证客服模型能完成一次问答。
-- **实现方式**　入口脚本组装系统指令和示例问题，请求聊天模型后提取第一条候选的回复正文。
+在构建客服服务之前，需要先验证本地环境能读取统一模型配置并跑通一次最小对话调用。这一版将客服系统指令与示例用户问题组装为 `system`、`user` 消息列表，请求 OpenAI 兼容聊天接口后提取首条候选中的 `assistant` 回复正文并输出到终端。
 
-以下为简化代码片段。
+代码收敛在单文件 `main.py` 中，仅拆分配置加载、消息构造、模型请求与响应提取函数，尚未拆出 `api/`、`agents/` 或 `models/` 模块。这一版只是本地命令行脚本，不提供 HTTP 接口、不维护会话状态，也不接入任何电商业务数据。
+
+#### 环境读取与真实密钥校验
+
+`code/main.py` 的 `load_course_env()` 从 `course.env` 或 `AGENT_COURSE_ENV` 指定路径加载环境变量，`_api_key_is_missing()` 对照 `PLACEHOLDER_API_KEYS` 拦截空值与模板占位符。脚本不提供本地假回复兜底，缺少有效 `AGENT_OPENAI_API_KEY` 时直接抛出 `RuntimeError`，确保终端输出的回复一定来自真实模型。`code/agent_capabilities.json` 声明第 1 版能力清单，此时 HTTP `chat` 端点尚未开启。
+
+#### 消息组装与响应提取
+
+`build_messages()` 将客服身份与“禁止承诺具体优惠、退款、发货、赔偿或人工处理结果”的基础边界写入 `system` 消息，将示例用户提问写入 `user` 消息。`call_chat_model()` 通过 `httpx.post` 请求 `{base_url}/chat/completions`，`extract_assistant_message()` 从返回 JSON 中校验并提取 `choices[0]["message"]["content"]`。
 
 ```python
-messages = [
-    {"role": "system", "content": customer_service_prompt},
-    {"role": "user", "content": question},
-]
+def build_messages(user_message: str = DEFAULT_USER_MESSAGE) -> list[dict[str, str]]:
+    system_message = (
+        "你是小哲电商公司的客服 Agent。需要用客服语气回答用户问题，"
+        "但不能承诺具体优惠、退款、发货、赔偿或人工处理结果。"
+    )
+    return [
+        {"role": "system", "content": system_message},
+        {"role": "user", "content": user_message},
+    ]
+```
+
+#### 脚本入口与执行链路
+
+`main()` 串联消息构造、HTTP 调用与正文提取，捕获异常时返回非零退出码，正常完成时在标准输出打印首条客服回复。
+
+```text
+python code/main.py
+  → load_course_env() 校验 AGENT_OPENAI_API_KEY
+  → build_messages() 生成 [system, user]
+  → call_chat_model() 请求 /chat/completions
+  → extract_assistant_message() 提取 choices[0].message.content
 ```
 
 ### 第 2 版 · 聊天接口
 
-- **解决的问题**　固定在脚本里的问题无法由前端动态提交。
-- **实现方式**　FastAPI 提供 `POST /chat`，用请求模型校验会话 ID、用户身份和问题，再交给 Agent 处理。后端按 `session_id` 在进程内计数。
+固定在本地脚本里的示例问题无法由前端调试台或业务网关动态提交。这一版引入 FastAPI 暴露 `POST /chat`、`/health` 与 `/capabilities` 接口，使用 `ChatRequest` 和 `ChatResponse` 校验会话 ID、运行时用户身份与用户输入，并在进程内按 `session_id` 统计对话轮次。
+
+代码开始拆分为 `main.py`、`api/`、`agents/`、`models/` 与 `config/` 分层，使独立调试后台可以通过统一 HTTP 契约调用当前服务。这一版仅打通接口骨架，模型回复仍缺乏明确的电商客服身份约束与业务事实依据。
+
+#### 请求与响应契约
+
+`code/api/schemas.py` 定义 `ChatRequest` 与 `ChatResponse`。`ChatRequest` 约束 `session_id`、`runtime_user_id`、`user_message` 等入参结构；`ChatResponse` 固定返回 `session_id`、`answer`、`reasoning_summary` 与 `session_state`，从第 2 版起立住前后端稳定的 HTTP JSON 契约。
+
+#### 运行配置与模型客户端分层
+
+`code/config/settings.py` 收拢 `load_agent_capabilities()`、`load_course_env()` 与 `api_key_is_missing()`，把配置读取从入口文件中剥离。`code/models/llm_client.py` 封装 `call_chat_model()`，统一管理 OpenAI 兼容聊天接口的请求头、超时与 HTTP 异常边界。
+
+#### Agent 编排与 FastAPI 路由入口
+
+`code/agents/customer_service_agent.py` 的 `Lesson02Agent` 在进程内存中维护 `_message_count_by_session` 字典，`chat()` 按 `session_id` 累加轮次后调用 `call_chat_model()` 并在 `session_state` 中返回当前版本号与消息计数。`code/api/routes.py` 的 `create_router()` 挂载 `/health`、`/capabilities` 和 `/chat`，`code/main.py` 通过 `create_app()` 装配 CORS 与路由。
+
+```python
+@router.post("/chat", response_model=ChatResponse)
+def chat(request: ChatRequest) -> ChatResponse:
+    return agent_provider().chat(request)
+```
+
+```text
+POST /chat
+  → ChatRequest 参数校验
+  → Lesson02Agent.chat() 更新 session_id 轮次计数
+  → call_chat_model() 请求聊天模型
+  → ChatResponse(answer, reasoning_summary, session_state)
+```
 
 ### 第 3 版 · LLM 客服边界
 
-- **解决的问题**　客服回复需要明确自己掌握哪些业务事实。
-- **实现方式**　Agent 把客服身份与能力边界写入系统消息，同时在响应中公开 `llm_only` 来源和能力摘要。订单、物流与退款等事实需要后续接入业务数据。
+直接调用通用聊天模型时，回复容易脱离客服身份或对未知业务事实随意表态。这一版将电商客服角色与能力边界写入系统消息，要求模型在缺少事实时保持克制，同时在响应状态中公开 `llm_only` 来源标记与当前能力摘要。
+
+编排层 `agents/customer_service_agent.py` 与 `models/llm_client.py` 将角色边界固定在后端受控的 `system` 消息内，避免依赖调用方传入提示词。由于尚未接入活动规则、订单接口或售后流程，涉及具体政策与实时订单的问题只能给出边界提示，且缺少可供程序分流的意图标签。
+
+#### 运行时上下文字段与契约扩展
+
+`code/api/schemas.py` 在 `ChatRequest` 中接收 `runtime_user_id`、`runtime_nickname`、`runtime_member_level` 与 `runtime_risk_level`，把调试台传入的用户上下文与 `user_message` 原话分字段承载，避免把系统上下文字段直接混入用户自然语言文本。
+
+#### 客服身份与能力边界消息构造
+
+`code/agents/customer_service_agent.py` 的 `build_customer_service_messages()` 在后端构造受控的 `system` 消息，明确告知模型当前仅接入大模型对话能力，尚未接入活动规则、订单物流、退款条件或业务工具；`runtime_*` 信息保留在 `session_state.runtime_context` 供观察，不在无规则支撑时诱导模型越界推断。
+
+```python
+def build_customer_service_messages(request: ChatRequest) -> list[dict[str, str]]:
+    system_message = (
+        "你是小哲电商公司的第一版 AI 客服。请用自然、耐心的客服语气回答用户问题。"
+        "当前版本只接入了大模型聊天能力，还没有接入小哲电商的活动规则、订单物流、"
+        "退款条件、售后流程或业务工具。"
+    )
+    return [
+        {"role": "system", "content": system_message},
+        {"role": "user", "content": "用户问题：\n" + request.user_message},
+    ]
+```
+
+#### Agent 编排与边界状态公开
+
+`Lesson03Agent.chat()` 调用 `code/models/llm_client.py` 的 `call_chat_model()` 获取回复，并在 `reasoning_summary` 与 `session_state` 中显式标记 `llm_only` 边界，提醒上游系统不能将本版自然语言回复视为真实业务处理结果。
+
+```text
+POST /chat
+  → build_customer_service_messages() 注入后端受控 system 边界
+  → call_chat_model() 生成受限于身份边界的自然语言回复
+  → ChatResponse(answer, session_state[agent_version, runtime_context])
+```
 
 ### 第 4 版 · 结构化输出与意图识别
 
-- **解决的问题**　订单、退款和促销等问题需要可供程序使用的意图标签。
-- **实现方式**　先应用关键词规则，规则难以确定时请求分类模型。响应通过 `intent_result.source` 记录分类来源，无法判断时可回退到 `unknown`。
+纯自然语言回复无法直接支撑后续路由分发，系统需要机器可读的意图标签来区分订单查询、退款诉求、促销咨询与投诉。这一版在生成回答前增加意图识别：高确定性表达优先由关键词规则分拣，规则难以判定时再请求分类模型输出结构化意图，无法确认时回退到 `unknown`。
+
+代码拆出 `models/classifier_client.py` 与 `models/answer_client.py`，并在响应中通过结构化字段和 `intent_result.source` 公开分类结果及来源。这一版解决了“识别用户意图”，但仍未向模型提供具体的活动条款与售后规则文本。
+
+#### 结构化意图数据模型
+
+`code/api/schemas.py` 定义 `Intent` 字面量类型与 `IntentResult` 模型，记录 `intent`、分类来源 `source`、置信度 `confidence`、命中的关键词列表 `matched_keywords` 与解释说明 `explanation`，并在 `ChatResponse` 中公开结构化意图信息。
+
+#### 规则优先与分类模型兜底
+
+`code/agents/customer_service_agent.py` 通过 `first_matched_keywords()`、`is_negated_keyword()`（识别否定表达防止误命中）和 `build_rule_evidence()` 构造规则证据，由 `plan_intent_by_rules()` 先做确定性分拣；当规则置信度达到 `0.85` 时直接采用。规则不确定时，调用 `code/models/classifier_client.py` 的 `classify_intent_with_model()`（内部通过 `build_classifier_messages()` 请求分类模型并用 `parse_classifier_json()` 解析结构化 JSON）；两者都无法确认时回退到 `intent="unknown"`、`source="rules_fallback"`。
+
+```python
+rule_result = plan_intent_by_rules(user_message)
+if rule_result and rule_result.confidence >= 0.85:
+    return rule_result
+
+model_result = classify_intent_with_model(user_message)
+if model_result:
+    return model_result
+```
+
+#### 安全边界回答与编排入口
+
+`build_answer()` 先按识别出的粗意图生成不越界的确定性口径，再交给 `code/models/answer_client.py` 的 `compose_grounded_answer()` 生成受该边界约束的自然语言回复（模型不可用时自动退回 `deterministic_answer`）。同时从本版起引入 `code/course_runtime/course_logging.py` 记录结构化教学日志。
+
+```text
+POST /chat
+  → plan_intent_by_rules()（confidence >= 0.85 直接命中）
+  → 未命中则 classify_intent_with_model() → 失败回退 unknown
+  → build_answer() 生成确定性边界 → compose_grounded_answer() 组织最终回复
+  → ChatResponse(answer, intent, session_state)
+```
 
 ### 第 5 版 · Prompt 边界与全量规则注入
 
-- **解决的问题**　模型缺少具体条款时容易自行补全时效、资格和承诺。
-- **实现方式**　将内置规则和用户原话一同送给模型，并在系统指令中约束事实优先级。规则全量注入，随着文档增加，每轮上下文也会增长。
+模型缺少具体业务条款时，容易自行补全发货时效、退款资格和优惠叠加承诺。这一版将活动规则、售后政策与客服承诺边界全量注入系统提示词，并在指令中约束事实优先级，禁止模型越过文档承诺赔偿、退款或物流时效。
+
+代码新增 `prompts/loader.py` 统一加载内置规则文本，再交由 `models/llm_client.py` 请求聊天模型。全量注入虽然收紧了无依据承诺，但每轮请求都会携带整套规则文档，随着文档增长不仅推高上下文长度，也容易让当前活动与历史复盘条款在同一提示词内相互干扰。
+
+#### 规则文档与上下文冲突模型
+
+`code/api/schemas.py` 新增 `PolicyDocument`（保存 `doc_id`、`title`、`status`、`body`）和 `ContextConflict`（记录冲突主题 `topic`、新旧文档 ID `newer_doc_id` / `older_doc_id` 及冲突原因 `reason`），使新旧文档并存引发的上下文冲突可被结构化观察。
+
+#### 全量规则拼装与冲突线索检测
+
+`code/prompts/loader.py` 的 `build_all_policy_context()` 将当前规则、历史复盘与草稿文档全量拼接；`detect_context_conflicts()` 扫描用户问题触发的新旧条款冲突线索；`build_full_context_messages()` 在 `system` 消息中规定四级事实优先级（系统 `runtime_*` > Prompt 边界 > 未确认业务事实不得编造 > `current` 文档优先于 `legacy`/`draft`），并将用户信息、粗意图与全量文档一并组装进请求消息。
+
+```python
+context_text = build_all_policy_context(documents)
+conflicts = detect_context_conflicts(request.user_message)
+messages = build_full_context_messages(request, intent_result, documents, conflicts)
+```
+
+#### Agent 编排与长上下文暴露
+
+`code/agents/customer_service_agent.py` 的 `Lesson05Agent.chat()` 先调用 `classify_intent()` 获得粗意图，再加载全部内置规则与冲突线索送入 `models/llm_client.py` 的 `call_chat_model()`，并在 `session_state` 中利用 `estimate_tokens()` 公开全量上下文长度与检测到的冲突列表。
+
+```text
+POST /chat
+  → classify_intent() 识别粗意图
+  → detect_context_conflicts() 记录新旧规则冲突线索
+  → build_full_context_messages() 全量注入 PolicyDocument[]
+  → call_chat_model() → ChatResponse(answer, session_state[conflicts, estimated_tokens])
+```
 
 ### 第 6 版 · Prompt 模板与注册表
 
-- **解决的问题**　不同问题共享整套规则，会携带大量无关文本。
-- **实现方式**　把提示词片段移到 JSON 注册表，按启用状态和适用意图筛选，再按优先级降序拼装。业务规则可以独立于 Agent 编排维护。
+不同业务问题共享整套长提示词，会在每次调用中带入大量无关规则。这一版将整块提示词拆解为带 `enabled`、`applies_to` 和 `priority` 元数据的 `PromptFragment`，先按启用状态与当前粗意图筛选适用片段，再按优先级降序渲染为最终系统提示词。
 
-以下为简化代码片段。
+提示词片段独立存放在 `prompt_registry.json` 中，由 `prompts/loader.py` 负责筛选和拼装，使业务规则维护与 Agent 编排解耦，并在会话状态中公开本轮命中的片段列表。按场景选模板减少了跨领域噪音，但还无法量化每次拼装实际消耗的 Token 与调用成本。
+
+#### Prompt 片段契约与外部注册表
+
+`code/api/schemas.py` 定义 `PromptFragment`，包含 `fragment_id`、`enabled`、`applies_to`、`priority` 与 `content` 字段。`code/prompt_registry.json` 将身份边界、当前活动规则、售后规则以及停用的历史复盘片段外部化存储，历史旧片段通过 `enabled: false` 留档而不进入线上提示词。
+
+#### 按意图筛选与按优先级模板渲染
+
+`code/prompts/loader.py` 的 `load_prompt_registry()` 读取并校验 JSON 注册表；`select_prompt_fragments()` 过滤出已启用且包含 `"all"` 或匹配当前 `intent` 的片段，并按 `priority` 降序排列；`render_prompt_template()` 将选中的规则片段按优先级拼入 `system` 消息，而将 `runtime_*` 用户事实、粗意图和用户原话保留在 `user` 消息中。
 
 ```python
-selected = [
-    fragment for fragment in fragments
-    if fragment.enabled
-    and ("all" in fragment.applies_to or intent in fragment.applies_to)
-]
-selected = sorted(selected, key=lambda fragment: fragment.priority, reverse=True)
+def select_prompt_fragments(intent: Intent, registry: list[PromptFragment]) -> list[PromptFragment]:
+    selected = [
+        fragment
+        for fragment in registry
+        if fragment.enabled and ("all" in fragment.applies_to or intent in fragment.applies_to)
+    ]
+    return sorted(selected, key=lambda fragment: fragment.priority, reverse=True)
+```
+
+#### Agent 编排与命中片段观察
+
+`code/agents/customer_service_agent.py` 的 `Lesson06Agent.chat()` 串联粗意图识别、片段筛选、模板渲染和 `call_chat_model()`，并在 `session_state` 中公开本轮选中的 `fragment_id` 与优先级顺序，便于调试台核对提示词拼装结果。
+
+```text
+POST /chat
+  → classify_intent()
+  → load_prompt_registry() → select_prompt_fragments(intent)
+  → render_prompt_template() 按 priority 降序渲染 system 消息
+  → call_chat_model() → ChatResponse(answer, session_state[selected_fragments])
 ```
 
 ### 第 7 版 · Token 与成本观察
 
-- **解决的问题**　提示词变长后，需要量化一次请求的 Token 用量和费用。
-- **实现方式**　优先使用模型平台返回的 `usage`，缺失时按文本估算。输入和输出按各自的每千 Token 单价计费，并在响应中标明用量来源。
+提示词片段化之后，仍需要量化每轮请求的上下文体积与费用变化，才能评估规则注入的成本压力。这一版将输入与输出用量标准化为 `TokenUsage` 和 `CostSummary`，优先采用模型平台返回的 `usage` 明细，缺失时回退到本地文本估算，并按输入、输出各自的每千 Token 单价计算预估费用。
 
-以下为简化代码片段。
+代码新增 `cost/observer.py`，在响应顶层与 `session_state.cost_log` 中记录 Token 明细、统计来源及会话累计观察结果。成本透明化后暴露出模板方案的局限：同一意图下仍可能挂载多篇长规则，仅靠意图级模板筛选依然会把无关条款送入模型。
+
+#### 用量与成本摘要数据结构
+
+`code/api/schemas.py` 新增 `TokenUsage`、`CostSummary` 与 `ChatModelResult`。`CostSummary` 统一记录 `prompt_tokens`、`answer_tokens`、`total_tokens`、计量来源 `token_source`（`model_usage` 或 `local_estimate`）、平台扩展明细 `usage_details`、上下文字符数 `context_chars`，以及输入、输出与总预估金额。
+
+#### 平台 usage 解析与分单价计费
+
+`code/cost/observer.py` 的 `parse_model_usage()` 兼容解析不同 OpenAI 兼容平台返回的 `prompt_tokens` / `completion_tokens` 以及推理与缓存命中明细；当平台未返回 `usage` 时，由 `estimate_tokens()` 与 `estimate_messages_tokens()` 提供本地估算兜底。`build_cost_summary()` 通过 `read_price_per_1k()` 分别读取输入与输出每千 Token 单价并独立核算成本。
 
 ```python
-input_cost = prompt_tokens / 1000 * input_price_per_1k
-output_cost = answer_tokens / 1000 * output_price_per_1k
+input_price = read_price_per_1k("AGENT_COURSE_INPUT_CNY_PER_1K", DEFAULT_INPUT_CNY_PER_1K)
+output_price = read_price_per_1k("AGENT_COURSE_OUTPUT_CNY_PER_1K", DEFAULT_OUTPUT_CNY_PER_1K)
+input_cost = prompt_tokens / 1000 * input_price
+output_cost = answer_tokens / 1000 * output_price
+```
+
+#### 模型调用封装与会话成本日志
+
+`code/models/llm_client.py` 的 `call_chat_model()` 升级为返回携带文本与 `TokenUsage` 的 `ChatModelResult`。`Lesson07Agent.chat()` 在沿用 Prompt Registry 渲染消息并拿到模型结果后，调用 `build_cost_summary()` 写入响应，同时在 `session_state.cost_log` 中累计当前会话的成本观察记录。
+
+```text
+POST /chat
+  → classify_intent() → select_prompt_fragments() → render_prompt_template()
+  → call_chat_model() 返回文本与原始 usage
+  → parse_model_usage() / estimate_tokens() → build_cost_summary()
+  → ChatResponse(answer, cost_summary, session_state[cost_log])
 ```
 
 ### 第 8 版 · 基础 RAG
 
-- **解决的问题**　同一个意图下的问题可能需要不同条款，按场景选模板仍会带入多余规则。
-- **实现方式**　将业务规则放入 Markdown 知识库，按问题关键词和粗意图挑选最多两条有效知识，把命中正文交给模型。
+同一意图下的具体提问往往只涉及某一条细则，按意图挂载模板仍会带入多余条款。这一版从“提示词塞全量规则”转向最小 RAG 链路：先按问题关键词与粗意图从知识库中挑选最多 2 条相关知识片段，再只把命中的规则正文放入提示词交由模型组织回复。
+
+业务规则从 `prompt_registry.json` 迁移至 `knowledge/*.md` 原文档，检索逻辑收拢到 `rag/knowledge_base.py`（移除 `prompts/` 模块），并在 `session_state.rag` 中记录检索模式、候选数量与命中编号。这一版按 Markdown 章节粗粒度读取文本，长章节下片段颗粒度偏粗且难以精确定位规则出处。
+
+#### 知识库文档与检索数据结构
+
+`code/knowledge/` 目录引入售后、活动、商品、物流、订单、会员券、支付发票与投诉升级 8 篇 Markdown 规则文档。`code/api/schemas.py` 定义 `SourceDocument`、`KnowledgeSection`、`KnowledgeSnippet` 与 `KnowledgeHit`；`code/config/settings.py` 配置 `RAG_TOP_K = 2` 与知识目录路径。
+
+#### Markdown 章节解析与关键词相关性检索
+
+`code/rag/knowledge_base.py` 通过 `parse_front_matter()`、`parse_section_metadata()` 与 `parse_sections()` 解析文档头和二级标题章节，由 `load_knowledge_snippets()` 生成最小知识块。`retrieve_relevant_knowledge()` 默认过滤非 `active` 状态的历史文档（除非问题显式询问历史复盘），结合关键词命中率与粗意图匹配加权（`topic_boost = 0.2`）计算得分并取前 `RAG_TOP_K` 条；`render_rag_messages()` 仅将命中片段注入提示词，零命中时指示模型坦诚说明缺少依据。
+
+```python
+keyword_score = len(matched) / max(len(snippet.keywords), 1)
+topic_boost = 0.2 if snippet.topic == intent else 0
+score = min(1.0, keyword_score + topic_boost)
+hits.append(KnowledgeHit(snippet=snippet, score=round(score, 3), matched_keywords=matched))
+```
+
+#### Agent 编排与成本对照观察
+
+`code/agents/customer_service_agent.py` 的 `Lesson08Agent.chat()` 串联粗意图识别、知识检索、RAG 消息渲染、`call_chat_model()` 与 `cost/observer.py` 的 `build_cost_summary()`，在 `session_state.rag` 中公开检索到的片段 ID 与分数，直观对比按需检索相比模板注入缩减后的上下文开销。
+
+```text
+POST /chat
+  → classify_intent()
+  → retrieve_relevant_knowledge() 从 knowledge/*.md 召回 top_k=2 章节
+  → render_rag_messages() 仅拼接命中片段 → call_chat_model()
+  → build_cost_summary() → ChatResponse(answer, cost_summary, session_state[rag])
+```
 
 ### 第 9 版 · 文档切片与元数据
 
-- **解决的问题**　整篇文档太长，命中一条规则时也很难定位出处。
-- **实现方式**　先按 Markdown 二级标题拆章节，再按字符切片。默认片段大小 160 字符、重叠 32 字符。片段保留来源、标题、编号和元数据，重叠可减少规则在切片边界被截断的影响。
+直接按整章读取规则文档会导致单个片段过长、夹带无关说明，命中后也难以追溯具体条款位置。这一版先按 Markdown 二级标题拆分章节并推断文档级与章节级元数据，再按默认 `160` 字符大小、`32` 字符重叠切分为结构化 `KnowledgeChunk`，利用重叠窗口减少规则在切片边界被截断的影响。
+
+`rag/knowledge_base.py` 在启动阶段完成文档解析、业务域与风险元数据补齐以及切片构建，每个片段统一保留来源路径、章节标题、`section_id` 与 `chunk_id`。切片规范化解决了知识颗粒度问题，但基于字面词频的匹配在用户换用口语化表达时仍容易漏召回。
+
+#### 切片数据模型与窗口参数
+
+`code/api/schemas.py` 用 `KnowledgeChunk` 替代粗粒度的 `KnowledgeSnippet`，将切片正文与 `chunk_id`、`section_id`、`source_path`、`document_title`、`section` 及结构化 `metadata` 绑定。`code/config/settings.py` 统一配置 `CHUNK_SIZE = 160`、`CHUNK_OVERLAP = 32` 与 `RAG_TOP_K = 2`。
+
+#### 元数据推断与重叠窗口切片管道
+
+`code/rag/knowledge_base.py` 的 `infer_document_metadata()` 与 `infer_section_metadata()` 根据文档路径和章节标题补齐业务域、场景键、风险等级与检索标签；`parse_sections()` 拆出规范章节后，由 `split_into_chunks()` 按步长 `chunk_size - overlap` 执行滑动窗口切分，`build_knowledge_chunks_from_documents()` 为每个切片生成稳定编号。检索阶段由 `retrieve_chunks()` 综合标题、章节、正文和元数据标签计算关键词命中得分，并由 `render_chunked_rag_messages()` 组装提示词。
+
+```python
+step = max(1, chunk_size - overlap)
+chunks: list[str] = []
+start = 0
+while start < len(normalized):
+    end = min(len(normalized), start + chunk_size)
+    chunks.append(normalized[start:end])
+    if end == len(normalized):
+        break
+    start += step
+```
+
+#### 启动期预切片与 Agent 编排
+
+`code/agents/customer_service_agent.py` 的 `Lesson09Agent` 在初始化时一次性加载原文档并完成切片构建，请求期在 `chat()` 中直接复用内存中的 `KnowledgeChunk` 列表完成检索、模型调用与成本统计，并在 `session_state.rag` 中公开文档总数、切片总数、`chunk_size`、`chunk_overlap` 与命中的切片元数据。
+
+```text
+服务启动：load_source_documents() → parse_sections() → split_into_chunks(160, 32)
+POST /chat
+  → classify_intent() → retrieve_chunks() 匹配预构建切片
+  → render_chunked_rag_messages() → call_chat_model()
+  → ChatResponse(answer, cost_summary, session_state[rag])
+```
 
 ### 第 10 版 · Embedding 与向量检索
 
-- **解决的问题**　关键词依赖词面重合，用户换一种问法可能漏掉相关规则。
-- **实现方式**　用 Embedding 将问题和知识片段转成向量，片段向量缓存在进程内。按余弦相似度筛选候选，默认阈值为 0.28，最多取两条。
+关键词检索依赖字面重合，用户换一种说法询问同一规则时容易漏掉目标条款。这一版引入语义向量检索，将用户问题与知识切片都转换为 Embedding 向量，按余弦相似度筛选达到默认阈值 `0.28` 的候选，并按分数降序取最多 2 条片段送入模型。
 
-以下为简化代码片段。
+代码新增 `embeddings/client.py` 批量调用 OpenAI 兼容 `/embeddings` 接口，由 `rag/vector_store.py` 在进程内懒加载并缓存切片向量，再由 `rag/prompting.py` 构造带检索上下文的模型消息。语义召回打通后，响应仍只包含内部检索状态，调用方和前端难以直接核对支撑回答的原文依据。
+
+#### 向量记录结构与检索阈值配置
+
+`code/api/schemas.py` 新增 `VectorRecord`，将 `KnowledgeChunk` 与对应的浮点数向量 `embedding: list[float]` 组合存储。`code/config/settings.py` 将面向语义向量化的切片窗口调整为 `CHUNK_SIZE = 420`、`CHUNK_OVERLAP = 80`，并设定 `TOP_K = 2` 与余弦相似度门槛 `SCORE_THRESHOLD = 0.28`。
+
+#### Embedding 客户端与进程内向量库
+
+`code/embeddings/client.py` 的 `EmbeddingClient` 封装单条 `embed()` 与批量 `embed_many()` 请求，对相同文本做进程内缓存并对外暴露 `embed_text()` 与 `embed_texts()`。`code/rag/vector_store.py` 实现 `cosine_similarity()`（显式校验向量维度一致），`build_vector_store()` 将每个切片的标题、章节、关键词与正文拼成向量化文本批量编码，`get_vector_store()` 负责进程内懒加载缓存，`retrieve_by_vector()` 在过滤失效历史切片后按 `score >= threshold` 排序截取前 `top_k` 条。
 
 ```python
-eligible = [hit for hit in candidates if hit.score >= threshold]
-hits = sorted(eligible, key=lambda hit: hit.score, reverse=True)[:top_k]
+query_embedding = embed_text(query, embedding_client)
+asks_for_history = query_asks_for_history(query)
+for record in get_vector_store(embedding_client=embedding_client):
+    if not should_include_chunk_for_query(record.chunk, asks_for_history):
+        continue
+    score = cosine_similarity(query_embedding, record.embedding)
+    if score >= threshold:
+        hits.append(KnowledgeHit(chunk=record.chunk, score=round(score, 3)))
+hits = sorted(hits, key=lambda hit: hit.score, reverse=True)[:top_k]
+```
+
+#### 向量 RAG 提示词渲染与 Agent 编排
+
+`code/rag/prompting.py` 拆出 `render_vector_rag_messages()` 负责将向量召回结果渲染为模型输入消息。`code/agents/customer_service_agent.py` 的 `Lesson10Agent.chat()` 串联粗意图识别、`retrieve_by_vector()`、消息渲染、`call_chat_model()` 与 `build_cost_summary()`，在 `session_state.rag` 中公开 `score_threshold`、`top_k` 及各命中切片的余弦相似度得分。
+
+```text
+POST /chat
+  → embed_text(user_message) 生成查询向量
+  → get_vector_store() 懒加载切片向量 → cosine_similarity() 筛选 score >= 0.28 的 top_k=2
+  → render_vector_rag_messages() → call_chat_model()
+  → ChatResponse(answer, cost_summary, session_state[rag])
 ```
 
 ### 第 11 版 · RAG 引用来源
 
-- **解决的问题**　只有命中 ID 和分数时，调用方难以拿到支持回答的原文。
-- **实现方式**　后端将本轮命中转换为 `citations`，返回文件路径、片段编号、相似度和原文。同一批片段也用于构建模型消息。阈值上调为 0.30。零命中的寒暄返回固定话术，其他零命中问题给出无可靠依据的提示。纯问候有检索命中时仍可能带引用。
+只有内部命中 ID 和相似度分数时，调用方无法直接查看支持模型结论的规则原文。这一版将本轮通过阈值筛选的知识命中同步转换为结构化 `citations`，在 `ChatResponse` 中返回来源标题、文件路径、片段编号、相似度与原文摘录，并将向量召回阈值上调至 `0.30`。
 
-以下为简化代码片段。
+同一批命中片段同时用于渲染模型消息与生成对外 `citations`，保证模型参考依据与公开引用一致；零命中的普通寒暄返回固定问候，其余零命中问题提示缺少可靠规则依据。不过此时只要越过初级阈值就会输出引用，遇到弱相关擦边命中时仍可能把低置信片段当作回答依据。
+
+#### 引用契约与召回阈值配置
+
+`code/api/schemas.py` 新增 `Citation` 模型（包含 `citation_id`、`source_title`、`source_path`、`chunk_id`、`score` 与 `snippet`），并在 `ChatResponse` 中增加 `citations: list[Citation]` 字段。`code/config/settings.py` 将向量相似度门槛调整为 `SCORE_THRESHOLD = 0.30`、`TOP_K = 2`。
+
+#### 引用构建与提示词证据同源
+
+`code/agents/customer_service_agent.py` 的 `build_citations()` 将向量命中的 `KnowledgeHit` 列表逐条映射为公开引用；`render_cited_rag_messages()` 使用完全相同的一组 `hits` 构造模型提示词，避免出现“对外展示的引用”和“模型实际参考的上下文”不一致。零命中请求按意图分流：普通寒暄走 `build_general_chat_answer()` / `render_general_chat_messages()`，业务提问无命中时通过 `build_fallback_answer()` 明确说明缺少可靠规则依据。
 
 ```python
 citations = build_citations(hits)
 if hits:
     messages = render_cited_rag_messages(request, intent, hits)
-    # 模型调用使用这组消息。
+    answer = call_chat_model(messages)
+```
+
+#### Agent 编排与证据链输出
+
+`Lesson11Agent.chat()` 串联 `retrieve_by_vector()`、`classify_intent(user_message, hits)`、`build_citations()`、模型调用与 `build_cost_summary()`，将回答正文、结构化 `citations` 和 `cost_summary` 一并返回给调试后台。
+
+```text
+POST /chat
+  → retrieve_by_vector(threshold=0.30, top_k=2)
+  → 有命中：build_citations(hits) + render_cited_rag_messages(hits) → call_chat_model()
+  → 零命中：general_chat 固定寒暄 / 业务问题无依据提示（citations=[]）
+  → ChatResponse(answer, citations, cost_summary, session_state[rag])
 ```
 
 ### 第 12 版 · RAG 质量检查与低置信兜底
 
-- **候选检索**　相似度达到 `0.20` 的片段可以进入候选，按分数降序取前 2 条。
-- **回答门槛**　没有候选或最高分低于 `0.68` 时，清空用于回答的片段及引用。普通寒暄可走固定问候，其余证据不足的问题请用户补充信息，涉及售后争议时建议转人工。
-- **固定用例**　用金卡优惠和八天退货核对预期片段，用机票酒店问题核对兜底。每轮重新计算并返回摘要，聊天输入本身的检索状态在 `session_state.rag`。
+向量检索“有命中”不代表证据足够可靠，弱相关片段直接交给模型容易产生看似带引用、实则偏离规则的回答。这一版将候选召回与回答门槛拆开：相似度达到 `0.20` 的前 2 条片段可进入候选观察，但若无候选或最高分低于 `0.68`，则清空用于回答的片段与 `citations`，改走补充信息提示或售后争议转人工建议。
+
+代码将向量存储整理为 `rag/retrieval.py`，并新增 `rag/quality.py` 与 `rag_quality_cases.json`，通过金卡优惠、八天退货和机票酒店等固定用例核对召回质量，在 `session_state` 中输出检索与质量摘要。质量兜底建立后，像「那个耳机活动还能叠券吗？」这类带指代和口语省略的问题，直接用原话检索仍容易得分偏低或混入旧活动。
+
+#### 双阈值配置与质量评测结构
+
+`code/config/settings.py` 将初筛门槛与回答门槛分离，配置 `RETRIEVAL_SCORE_THRESHOLD = 0.2`、`LOW_CONFIDENCE_THRESHOLD = 0.68` 与 `TOP_K = 2`。`code/api/schemas.py` 新增 `RagQualityCase`、`RagQualityCaseResult` 与 `RagQualitySummary`；`code/rag_quality_cases.json` 存放金卡优惠、八天退货以及机票酒店越界拒答等固定检查用例。
+
+#### 低置信门槛与固定用例评测
+
+`code/rag/retrieval.py` 提供 `retrieve_knowledge()` 执行初筛向量召回。`code/rag/quality.py` 的 `is_low_confidence()` 检查候选是否为空或首位得分是否低于 `0.68`；`evaluate_quality_case()` 与 `run_rag_quality_check()` 对每条固定用例计算 `recall_at_k`、`precision_at_k` 以及必须兜底用例（`must_fallback`）是否准确触发清空。
+
+```python
+def is_low_confidence(hits: list[KnowledgeHit]) -> bool:
+    if not hits:
+        return True
+    return hits[0].score < LOW_CONFIDENCE_THRESHOLD
+```
+
+#### 证据清空与保守兜底编排
+
+`code/agents/customer_service_agent.py` 的 `Lesson12Agent.chat()` 先保留 `raw_hits` 供 `session_state.rag` 调试观察，一旦 `is_low_confidence(raw_hits)` 为真，立即将用于回答的片段和 `citations` 清空，不调用 `render_quality_checked_rag_messages()` 硬凑模型结论，而是改走 `build_fallback_answer()` 请用户补充信息或建议售后争议转人工。
+
+```text
+POST /chat
+  → retrieve_knowledge(threshold=0.20, top_k=2) 获取 raw_hits
+  → is_low_confidence(raw_hits) 检查 top_score < 0.68
+      → 低置信：清空 citations → build_fallback_answer() 保守兜底
+      → 高置信：build_citations() + render_quality_checked_rag_messages() → call_chat_model()
+  → ChatResponse(answer, citations, session_state[rag, rag_quality])
+```
 
 ### 第 13 版 · 查询改写
 
-- **归一化与补词**　将「那个耳机活动还能叠券吗？」中的口语转换为检索词，并按意图和已知会员信息补充活动及优惠条件。
-- **两次检索**　原话检索用于对照，改写后检索使用同一份知识向量。相似度达到 0.20 的候选取前两条，最高分达到 0.50 才使用检索结果回答。
-- **证据与引用**　通过检查的片段用于组装模型提示词和引用。证据不足时请用户补充信息，引用为空。本版的低置信判断按改写后的检索结果执行。
+口语化提问常省略活动名称和约束条件，直接拿原话做向量检索容易漏掉当前有效规则。这一版在检索前增加查询改写层：保留用户原话用于最终回答，同时结合意图与已知会员信息将口语表达归一化并补齐活动及优惠条件，生成专门用于召回的 `rewritten_query`。
+
+知识数据收敛为预构建的 `knowledge_chunks.json`，代码新增 `rag/query_rewrite.py`，并对原话和改写后查询分别执行检索以便在 `session_state.rag` 中对照；改写后相似度达到 `0.20` 的候选取前 2 条，最高分达到 `0.50` 才生成引用与模型回答，否则清空引用并请用户补充信息。查询改写提升了召回覆盖面，但初筛相似度第一名仍可能是已过期或缺少结算页约束的近似规则。
+
+#### 查询改写结构与预构建知识片段
+
+`code/api/schemas.py` 新增 `QueryRewrite` 模型，记录 `original_query`、`rewritten_query`、`applied`、`added_terms` 与改写原因 `reason`。知识源收敛为 `code/knowledge_chunks.json`，由 `code/rag/knowledge_base.py` 的 `load_knowledge_chunks()` 直接加载结构化切片；`code/config/settings.py` 设定 `RETRIEVAL_SCORE_THRESHOLD = 0.2`、`LOW_CONFIDENCE_THRESHOLD = 0.5` 与 `TOP_K = 2`。
+
+#### 口语归一化与上下文条件补词
+
+`code/rag/query_rewrite.py` 通过 `normalize_query()` 清理口语冗余词，再由 `rewrite_retrieval_query()` 按粗意图和运行时上下文补充检索词：例如促销咨询提到耳机时自动补齐「当前」「2026」「春季音频节」「降噪耳机」「会员价」「优惠券」「叠加」「结算页」，若 `runtime_member_level == "gold"` 再补入「金卡」；售后意图则补入「售后规则」「签收时间」「退货条件」「凭证」。用户原话始终保留在 `original_query` 中不被篡改。
+
+```python
+rewritten_query = " ".join(part for part in [normalized, *added_terms] if part).strip() or request.user_message
+return QueryRewrite(
+    original_query=request.user_message,
+    rewritten_query=rewritten_query,
+    applied=rewritten_query != request.user_message,
+    added_terms=added_terms,
+    reason=build_rewrite_reason(describe_normalization(request.user_message), rewrite_reasons),
+)
+```
+
+#### 双路检索对照与 Agent 编排
+
+`code/agents/customer_service_agent.py` 的 `Lesson13Agent.chat()` 分别用 `original_query` 和 `rewritten_query` 调用 `code/rag/retrieval.py` 的 `retrieve_knowledge()`，将两组命中写入 `session_state.rag` 以便直观对比改写收益；低置信门槛 `is_low_confidence()`、`code/rag/prompting.py` 的 `build_citations()` 与 `render_rag_messages()` 均以改写后的检索结果为准。
+
+```text
+POST /chat
+  → classify_intent() → rewrite_retrieval_query() 生成 rewritten_query
+  → retrieve_knowledge(original_query)（仅对照） + retrieve_knowledge(rewritten_query)
+  → is_low_confidence(rewritten_hits, threshold=0.50)
+      → 通过：build_citations() + render_rag_messages() → call_chat_model()
+      → 未通过：citations=[] + 补充信息兜底
+  → ChatResponse(answer, citations, session_state[rag.rewrite])
+```
 
 ### 第 14 版 · 候选重排
 
-两路向量召回按片段 ID 去重，保留较高的向量分，最多取 4 条候选重排。重排后最高分达到 0.50 时，取前 2 条生成引用。低于门槛时返回空引用并请用户补充信息。
+初步向量相似度擅长找语义接近的片段，却难以区分当前有效规则与历史复盘文档，直接取前两名容易让过期条款抢占首位。这一版将原话与改写查询的两路向量结果按 `chunk_id` 去重、保留较高向量分并合并为最多 4 条候选池，再按规则时效状态、优惠叠加条件与结算页约束执行二次重排。
+
+代码新增 `rag/reranker.py` 输出重排得分与排序依据，重排后最高分达到 `0.50` 时取前 2 条生成 `citations` 与模型回答，低于门槛时返回空引用并请用户补充信息。重排改善了候选先后顺序，但在面对「赠品」「包装盒压坏」等精确边界词时，纯向量初筛仍可能漏掉关键条款。
+
+#### 候选池参数与重排结果模型
+
+`code/api/schemas.py` 在 `KnowledgeHit` 中区分初始 `vector_score`、重排后 `score` 与 `rerank_reasons`，并定义 `RerankConfig` 与 `RerankOutcome`。`code/config/settings.py` 维持初筛阈值 `0.2`、低置信阈值 `0.5`，先召回最多 `CANDIDATE_K`（4 条）进入候选池，重排后再截取 `FINAL_TOP_K = 2`。
+
+#### 两路候选去重与规则/模型重排
+
+`code/rag/retrieval.py` 的 `retrieve_candidates()` 与 `merge_candidates()` 将原话和改写查询的向量命中按 `chunk_id` 合并，保留较高的向量分。`code/rag/reranker.py` 提供 `rerank_candidates()` 统一入口：默认执行 `rerank_candidates_lightweight()`，通过 `explain_rerank_reasons()` 对当前有效规则（`+0.22`）、优惠叠加条件匹配（`+0.12`）、结算页约束匹配（`+0.08`）加权，对历史过期活动（`-0.25`）降权；配置了商用重排接口时也可切换 `rerank_candidates_with_commercial_model()`。
+
+```python
+if "当前规则加权" in reasons:
+    score += 0.22
+if "历史活动降权" in reasons:
+    score -= 0.25
+if "优惠叠加条件匹配" in reasons:
+    score += 0.12
+if "结算页约束匹配" in reasons:
+    score += 0.08
+final_score = round(max(0.0, min(1.0, score)), 3)
+```
+
+#### Agent 编排与最终截断
+
+`code/agents/customer_service_agent.py` 的 `Lesson14Agent.chat()` 依次执行查询改写、两路候选召回合并、`rerank_candidates()` 与 `is_low_confidence()` 判断，通过门槛后截取 `reranked[:FINAL_TOP_K]` 生成 `citations` 并调用 `call_chat_model()`，同时在 `session_state.rag` 中公开重排前后的顺序变化与加减分原因。
+
+```text
+POST /chat
+  → rewrite_retrieval_query()
+  → retrieve_candidates(original) + retrieve_candidates(rewritten) → merge_candidates(top 4)
+  → rerank_candidates() 按时效与业务约束重排 → is_low_confidence(threshold=0.50)
+  → 取前 FINAL_TOP_K=2 生成 citations 与模型回答
+  → ChatResponse(answer, citations, session_state[rag.rerank])
+```
 
 ### 第 15 版 · Hybrid RAG
 
-检索前先识别场景并生成检索计划。向量路按余弦相似度找语义相近的片段，关键词路用简化的 BM25 风格规则匹配具体词。两路结果按片段 ID 去重，取较高一路的分数，再叠加场景和有效期权重。最多保留 2 条，最高最终分达到 0.34 时将入选片段用于引用和回答。证据不足时返回空引用并请用户补充信息。
+单一向量检索对精确业务词和长尾售后边界词不够敏感，而纯关键词检索又缺少语义泛化能力。这一版先在检索前生成 `RetrievalPlan` 识别场景、限定知识主题范围并补充关键词，再并行执行余弦相似度向量召回与简化 BM25 风格的关键词召回，按 `chunk_id` 去重取较高基础分后叠加场景与有效期权重。
+
+代码以 `rag/planning.py` 和 `rag/hybrid_retrieval.py` 统一收拢检索规划、多路召回与融合排序（移除独立的 `query_rewrite.py`、`reranker.py` 和 `retrieval.py`），最高最终分达到 `0.34` 时保留最多 2 条片段用于引用与回答。混合检索稳定了静态规则问答，但重复提问仍会每次重跑检索，且尚未处理知识更新后的缓存失效问题。
+
+#### 检索计划与多路分数结构
+
+`code/api/schemas.py` 定义 `RetrievalPlan`（包含 `original_query`、`rewritten_query`、`scene`、`allowed_topics`、`keyword_terms`、`reason`），并在 `KnowledgeHit` 中同时记录综合 `score`、`vector_score`、`keyword_score`、召回来源 `sources`、`matched_keywords` 与 `rerank_reasons`。`code/config/settings.py` 配置 `VECTOR_TOP_K = 4`、`KEYWORD_TOP_K = 4`、`FINAL_TOP_K = 2` 与 `LOW_CONFIDENCE_THRESHOLD = 0.34`。
+
+#### 检索前场景限定与向量/关键词融合
+
+`code/rag/planning.py` 的 `detect_scene()`、`keyword_terms_for_scene()` 与 `pre_retrieval_plan()` 在检索前判定场景并由 `topic_allowed()` 约束允许召回的知识主题。`code/rag/hybrid_retrieval.py` 并行运行 `vector_retrieve()` 与 `keyword_retrieve()`，再由 `merge_hybrid_hits()` 按 `chunk_id` 合并两路结果：过滤询问当前规则时的 `expired` 切片，取 `max(vector_score, keyword_score)` 作为互补基础分，叠加场景路由加权（`+0.08`）与时效加权（`current` 为 `+0.06`，过期为 `-0.1`），截取前 `FINAL_TOP_K` 条。
+
+```python
+route_boost = 0.08 if hit.chunk.topic in plan.allowed_topics else 0
+freshness_boost = 0.06 if hit.chunk.status == "current" else -0.1
+score = round(
+    max(0.0, min(1.0, max(hit.vector_score, hit.keyword_score) + route_boost + freshness_boost)),
+    3,
+)
+```
+
+#### 稳定知识模型适配器与编排入口
+
+`code/models/llm_client.py` 封装 `StableRagAnswerResult` 与 `generate_stable_rag_answer()`，显式区分真实模型生成与配置缺失/调用异常边界。`Lesson15Agent.chat()` 串联 `pre_retrieval_plan()`、`retrieve_knowledge()`、`is_low_confidence()`、`build_citations()` 与 `generate_stable_rag_answer()`，在 `session_state.rag` 中公开多路召回明细。
+
+```text
+POST /chat
+  → classify_intent() → pre_retrieval_plan() 限定 scene 与 allowed_topics
+  → vector_retrieve(top 4) + keyword_retrieve(top 4) → merge_hybrid_hits(top 2)
+  → is_low_confidence(threshold=0.34) → build_citations() + generate_stable_rag_answer()
+  → ChatResponse(answer, citations, session_state[rag])
+```
 
 ### 第 16 版 · 索引更新与检索缓存
 
-在混合检索上增加带版本的内存知识索引。重建索引时清空检索缓存。实时订单、物流、库存和退款进度问题会跳过知识检索与缓存，提示需要业务工具核验。
+知识切片增长与高频重复咨询并存时，既需要减少稳定知识问题的重复检索开销，又要避免规则更新后继续返回旧结果。这一版增加带版本号与内容指纹的内存 `KnowledgeIndex`（含倒排表）以及 `RetrievalCacheEntry`：仅对高置信、当前有效的稳定知识缓存检索命中结果，重建索引时同步清空检索缓存。
+
+代码新增 `rag/index_cache.py` 管控索引构建与缓存策略，且只缓存检索证据而不缓存最终回答文本。遇到订单、物流、库存和退款进度等实时业务问题时，本版会直接跳过知识检索与缓存并提示需经业务工具核验，从而将静态知识检索与实时业务事实的边界彻底分开。
+
+#### 知识索引快照与检索缓存模型
+
+`code/api/schemas.py` 新增 `KnowledgeIndex`（记录 `version`、SHA 指纹 `fingerprint`、`chunk_count`、`chunks_by_id` 与关键词倒排表 `inverted_index`）和 `RetrievalCacheEntry`（仅绑定 `index_version`、`plan`、`hits` 与 `retrieval_debug`，不保存模型最终回答）。
+
+#### 版本化索引管理与缓存准入策略
+
+`code/rag/index_cache.py` 的 `build_knowledge_index()` 基于切片内容计算指纹生成索引版本并构建倒排索引，`rebuild_knowledge_index()` 与 `reset_index_and_cache()` 在知识更新时重建快照并清空旧缓存。`cache_key_for()` 将 `index.version`、场景、归一化查询、允许主题和关键词哈希为缓存键；`cache_policy_for()` 执行准入校验：实时业务查询不缓存、无命中或低于 `LOW_CONFIDENCE_THRESHOLD` 不缓存、包含 `expired` 知识不缓存，只对已发布的 `current` / `reference` 高置信检索命中缓存 `retrieval_hits_only`。
+
+```python
+top_hit_reliable = hits[0].score >= LOW_CONFIDENCE_THRESHOLD
+published_hits_only = all(hit.chunk.status in {"current", "reference"} for hit in hits)
+cacheable = top_hit_reliable and published_hits_only
+```
+
+#### 实时问题短路与 Agent 编排
+
+`code/rag/planning.py` 新增 `is_realtime_business_query()` 识别订单、物流、库存与退款进度提问；`code/rag/hybrid_retrieval.py` 的 `retrieve_knowledge(plan, index)` 对实时提问直接短路跳过检索，对稳定知识先查缓存并用 `cache_policy_for()` 复核，未命中时执行 Hybrid RAG 并按策略写回缓存，最后由 `Lesson16Agent.chat()` 完成引用构造与模型回复。
+
+```text
+POST /chat
+  → get_knowledge_index() 获取带版本与倒排表的内存索引
+  → pre_retrieval_plan() → is_realtime_business_query()?
+      → 是实时问题：短路跳过 RAG 与缓存，提示需业务工具核验
+      → 是稳定知识：查缓存并复核 cache_policy_for() → 未命中则走 Hybrid RAG 并按策略写缓存
+  → build_citations() + generate_stable_rag_answer() → ChatResponse
+```
 
 ### 第 17 版 · 实时事实与业务接口
 
-Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时优先匹配请求携带的当前用户订单列表，未命中时向电商后端补查。查物流时，在确认订单后继续请求物流接口。模型根据查到的事实组织回复，本版由 Python 代码直接发起业务查询。
+订单状态、物流轨迹和商品库存属于实时变化的业务事实，不能写进静态知识库或由模型自行猜测。这一版将请求分流为稳定知识与实时业务两条链路：查订单时优先匹配请求携带的当前用户运行时订单列表 `runtime_context.currentUserOrders`，未命中时向电商后端只读接口补查，核对订单归属后继续查询物流或商品接口，再交由模型基于查到的事实组织回复。
+
+项目根目录配套引入 Java `ecommerce-backend/` 与 `docker-compose.infra.yml`，Python 侧新增 `integrations/ecommerce_client.py`、`tools/runtime_context.py`、`tools/planning.py`、`services/business_facts.py` 与 `models/answer_client.py`；稳定规则继续走 Hybrid RAG。这一版仍由 Python 代码按分支直接调用业务服务，尚未将查询能力抽象为模型可规划的工具契约。
+
+#### 实时事实需求识别与数据结构
+
+`code/api/schemas.py` 新增 `BusinessFactNeed` 与 `BusinessFactResult`。`code/tools/planning.py` 通过 `classify_intent()`、`extract_order_id()` 和 `extract_sku()` 提取单号或商品编码，由 `detect_business_fact_need()` 判断本轮请求是否需要读取订单、物流、退款状态或商品库存事实。
+
+#### 电商只读客户端与运行时上下文
+
+`code/integrations/ecommerce_client.py` 封装 `delegated_service_headers()`（携带 `X-Agent-Service-Token` 与可信 `X-Agent-User-Id`）和 `ecommerce_get()`，提供 `order_fact_from_ecommerce()`、`logistics_fact_from_ecommerce()`、`product_catalog_from_ecommerce()` 与 `product_fact_from_ecommerce()`，默认连接根目录 Compose 映射的 `http://127.0.0.1:18081`。`code/tools/runtime_context.py` 通过 `current_user_orders()`、`find_context_order()` 和 `public_runtime_context()` 安全读取当前用户订单上下文。
+
+#### 业务事实服务与受事实约束的模型回答
+
+`code/services/business_facts.py` 的 `BusinessFactService.lookup()` 负责按当前登录用户身份读取事实：先查 `find_context_order()`，未命中再查 `order_fact_from_ecommerce()` 并校验订单归属，查物流时继续调用 `logistics_fact_from_ecommerce()` 并由 `code/tools/tool_runtime.py` 的 `summarize_order_logistics()` 汇总。拿到 `BusinessFactResult` 后，交由 `code/models/answer_client.py` 的 `compose_grounded_answer()` 基于确定性事实生成自然语言回复；稳定规则问题仍由 `Lesson17Agent.chat()` 分流至 Hybrid RAG。
+
+```python
+order = find_context_order(request, need.order_id)
+user_matched = True
+if order is None:
+    order, user_matched = order_fact_from_ecommerce(need.order_id, request.runtime_user_id)
+if not user_matched:
+    return BusinessFactResult(
+        source="ecommerce_backend",
+        found=False,
+        user_matched=False,
+        summary="订单不属于当前登录用户，不能把订单事实交给模型回答。",
+    )
+```
+
+```text
+POST /chat
+  → detect_business_fact_need() 判断是否需要实时事实
+      → 否（稳定规则）：Hybrid RAG + index_cache → citations → generate_stable_rag_answer()
+      → 是（实时事实）：BusinessFactService.lookup() 核验用户归属并查电商接口 → compose_grounded_answer()
+  → ChatResponse(answer, citations, session_state)
+```
 
 ### 第 18 版 · Tool Calling
 
-实时查询进入工具调用分支后，模型根据工具契约提出工具名和参数，后端校验参数与订单归属并执行只读查询。执行结果交回模型组织回答。调试后台通过 `tool_calls` 显示 Action 和 Observation。
+由业务代码手写每类查询调用难以扩展，Agent 需要让模型在受控契约下提出工具名与参数，再由后端安全执行。这一版将订单物流、商品库存与退款进度查询声明为只读工具契约，模型在实时分支中生成结构化 Tool Call，后端结合 `runtime_user_id` 校验参数与订单归属后执行查询，并将结果交回模型组织回答。
+
+代码移除 `services/business_facts.py`，新增 `tools/contracts.py`、`tools/langchain_tools.py` 与 `tools/tool_runtime.py`，在 `agents/customer_service_agent.py` 中使用 LangChain `create_agent` 编排工具调用闭环，并通过 `tool_calls` 向调试后台公开 Action 与 Observation。当用户未提供订单号或存在多笔候选订单时，直接进入工具循环容易出现缺参调用或替用户猜测目标订单。
+
+#### 工具契约与调用记录模型
+
+`code/api/schemas.py` 定义 `ToolSpec`、`ToolAction`、`ToolObservation` 与 `ToolCallRecord`，并在 `ChatResponse` 顶层新增 `tool_calls: list[ToolCallRecord]`。`code/tools/contracts.py` 集中声明 `get_order_logistics`、`get_product_inventory` 与 `get_refund_status` 三个只读工具的名称、描述、必填字段和参数说明。
+
+#### LangChain 工具封装与后端身份边界
+
+`code/tools/langchain_tools.py` 的 `build_langchain_tools(request)` 利用闭包绑定当前请求的 `ChatRequest`，将三个工具包装为 LangChain `StructuredTool`：模型只能传入 `order_id` 或 `sku` 等业务参数，无法伪造或覆盖 `runtime_user_id`。真正执行统一收口到 `code/tools/tool_runtime.py` 的 `validate_tool_action()` 与 `execute_tool_action()`，在核对必填参数和订单用户归属后读取电商后端。`code/models/llm_client.py` 新增 `create_tool_calling_model()` 创建支持 Tool Calling 的聊天模型实例。
+
+#### LangChain Agent 循环编排与消息整理
+
+`code/agents/customer_service_agent.py` 的 `Lesson18Agent` 通过 `should_route_to_realtime_tool()` 区分稳定知识与实时查询；实时分支进入 `_run_langchain_tool_calling()`，使用 `create_agent(model, tools, system_prompt)` 并设置 `recursion_limit: 4` 执行“用户消息 → `AIMessage.tool_calls` → `StructuredTool` → `ToolMessage` → 最终回复”闭环，再由 `_tool_calls_from_langchain_messages()` 将消息轨迹整理为调试台可读的 `ToolCallRecord` 列表。
+
+```python
+tools = build_langchain_tools(request)
+model = create_tool_calling_model()
+langchain_agent = create_agent(model=model, tools=tools, system_prompt=system_prompt)
+result = langchain_agent.invoke(
+    {"messages": [{"role": "user", "content": request.user_message}]},
+    config={"recursion_limit": 4},
+)
+```
+
+```text
+POST /chat
+  → 稳定知识：_run_stable_rag() → citations
+  → 实时事实：build_langchain_tools(request) + create_tool_calling_model()
+      → create_agent().invoke() 生成 tool call
+      → execute_tool_action() 后端校验参数与订单归属并查电商 API
+      → _tool_calls_from_langchain_messages() 提取 tool_calls 与最终回答
+  → ChatResponse(answer, tool_calls, citations, session_state)
+```
 
 ### 第 19 版 · 澄清机制
 
-用户没有提供订单号时，模型先识别目标工具与缺失参数。后端按工具契约重新计算必填字段，并优先用当前页面关联订单补齐订单号；页面没有关联订单、当前请求的订单上下文只有一笔时，可以使用那笔订单。仍缺参数时返回结构化追问。用户提供月份时，先筛选当前用户订单候选，多笔候选交给用户确认。
+用户询问「我的物流到哪了」或「查一下 6 月那笔订单」时常常缺少唯一订单号，Agent 不能盲猜单号直接查单。这一版在工具执行前后加入澄清机制：先由规划模型依据工具契约生成 `ClarificationPlan` 草案，后端重新计算必填参数并优先用页面关联单号 `relatedOrderNo` 或唯一运行时订单补齐；仍缺参数或按月份筛出多笔订单候选时，返回结构化 `ClarificationRequest` 交由用户确认。
 
-这一版将工具流程拆为 `ClarificationPlan → 后端校验 → ToolAction → ToolObservation`，便于观察澄清发生的位置。需要澄清时保留确定性问题，具备工具结果后由模型基于事实组织回复。规划模型失败时，本轮停止生成工具动作并返回失败说明。
+为清晰展示澄清发生的位置，本版按照机制拆解方式将流程拆为 `ClarificationPlan → 后端校验 → ToolAction → ToolObservation`，新增 `models/clarification_planner.py` 并在拿到工具结果后由 `models/answer_client.py` 生成回复（移除 `tools/langchain_tools.py`）；规划模型失败时本轮停止生成工具动作并返回说明。此时工具返回的原始业务结果仍缺乏专门的字段裁剪与上下文压缩治理。
+
+#### 澄清计划与候选项契约
+
+`code/api/schemas.py` 新增 `ClarificationPlan`、`ClarificationRequest` 与 `ClarificationCandidate`，并在 `ChatResponse` 顶层增加 `clarification: ClarificationRequest | None`。`code/tools/contracts.py` 除物流、库存、退款进度工具外，增加按 `month` 筛选当前用户订单的 `search_current_user_orders` 只读契约。
+
+#### LLM 澄清规划与后端硬校验补参
+
+`code/models/clarification_planner.py` 的 `ClarificationPlannerModelClient.plan_clarification()` 将用户消息、工具契约和商品目录交给模型产出 `ClarificationPlan` 草案。`code/tools/planning.py` 不直接盲信模型输出：先由 `build_validated_clarification_plan()` 过滤非法工具名与参数，再由 `enrich_plan_with_runtime_context()` 在缺少 `order_id` 时依次尝试使用 `relatedOrderNo` 或唯一的 `currentUserOrders` 订单补参，接着通过 `find_missing_required_fields()` 重算缺参——缺参则由 `pre_tool_clarification()` 生成追问与订单候选，参数齐全才由 `plan_tool_action()` 转为 `ToolAction`；月份查询返回多笔订单时，再由 `post_tool_clarification()` 生成工具后确认追问。
+
+```python
+context = _runtime_context(request)
+related_order_no = str(context.get("relatedOrderNo") or "").strip()
+orders = current_user_orders(request)
+contextual_order_no = related_order_no or (_order_no(orders[0]) if len(orders) == 1 else "")
+```
+
+#### 订单候选读取、工具执行与编排入口
+
+`code/tools/runtime_context.py` 提供 `user_order_candidates()`、`order_candidates_from_orders()` 与月份解析，`code/integrations/ecommerce_client.py` 增加 `current_user_orders_from_ecommerce()` 供 `code/tools/tool_runtime.py` 在上下文订单被截断时向后端补查。`Lesson19Agent.chat()` 串联规划、补参、工具前澄清、工具执行、工具后澄清与 `models/answer_client.py` 的 `compose_grounded_answer()`；当规划模型报错时，通过 `_build_planner_error_response()` 安全终止工具规划。
+
+```text
+POST /chat
+  → 稳定知识：run_stable_rag() → citations
+  → 实时事实：plan_clarification() 生成草案 → build_validated_clarification_plan()
+      → enrich_plan_with_runtime_context() 用 relatedOrderNo / 唯一订单补参
+      → 仍缺必填参数：pre_tool_clarification() 返回追问与候选（tool_calls=[]）
+      → 参数齐全：execute_tool_action() → 多笔候选则 post_tool_clarification()，唯一事实则 compose_grounded_answer()
+  → ChatResponse(answer, clarification, tool_calls, session_state)
+```
 
 ### 第 20 版 · ToolResult 与 Observation
 
-工具取得的原始业务结果可能包含完整物流轨迹、运单号、订单明细或长商品描述。当前版本增加 Observation 治理层，按工具类型选择回答所需字段，构造摘要与关键事实，并记录 `omitted_fields` 和 `next_action`，控制进入模型上下文的工具数据。
+工具取得的原始业务结果可能包含完整物流轨迹、运单号、订单明细或长商品描述，原样塞回模型既挤占上下文又容易带入不该暴露的字段。这一版增加 Observation 治理层，将内部 `ToolResult` 按工具类型筛选并压缩为模型可见的 `Observation`，只保留精简 `summary`、关键 `facts`、`omitted_fields` 与 `next_action`，控制进入模型上下文的工具数据。
 
-本版按照第 20 课机制拆解代码实现。工具规划使用关键词规则、订单号提取和商品匹配；缺订单号时先追问，再执行只读查询。第 19 版的模型 `ClarificationPlan`、自动补齐页面订单号和按月份查询候选流程不再作为当前运行链路。历史版本说明保留用于理解演进。
+本版按照第 20 课机制拆解代码实现，新增 `observability/observation.py`，并由 `models/answer_client.py` 基于安全 `Observation` 请求真实模型生成回复。工具规划简化为关键词规则、订单号提取和商品匹配，缺订单号时先追问再执行只读查询（第 19 版的模型 `ClarificationPlan`、自动补齐页面订单号和按月份筛选候选流程不再作为运行链路）；此时业务客户端仍会吞掉底层异常，尚未建立错误分类、超时重试与高风险降级边界。
+
+#### 数据结构：分离内部结果与回答依据
+
+`code/api/schemas.py` 将原本合一的工具结果拆为内部 `ToolResult`（保存 `tool_name`、`status` 与完整 `raw_payload`）和对外/对模型的 `Observation`（只保留 `summary`、`facts`、`omitted_fields` 与 `next_action`）。`ToolCallRecord` 仅封装 `ToolAction` 与 `Observation`，不在接口响应或模型输入中直接暴露完整 `raw_payload`。
+
+#### 工具规划、上下文与真实业务查询
+
+`code/tools/planning.py` 使用确定性规则实现 `classify_intent()`、`extract_order_id()`、`extract_sku()`、`pre_tool_clarification()` 与 `plan_tool_action()`；`code/tools/runtime_context.py` 整理当前用户订单列表与澄清候选，并通过 `public_runtime_context()` 输出脱敏页面摘要。`code/tools/tool_runtime.py` 的 `execute_tool_action()` 优先匹配上下文订单，未命中时经 `code/integrations/ecommerce_client.py` 请求 `http://127.0.0.1:18081` 业务接口并校验订单归属，返回包含原始订单与物流对象的 `ToolResult`。
+
+#### Observation 压缩层与受控模型回答
+
+`code/observability/observation.py` 的 `build_observation()` 按工具类型裁剪并重组回答依据：物流查询保留订单号、状态、承运方、最新轨迹与预计送达时间，显式省略完整 `events`、`trackingNo` 与 `exceptionReason`；退款进度查询仅做只读状态摘要；商品查询保留 SKU、名称、当前价与库存，省略长描述与促销字段；错误状态统一转为 `next_action="fallback_answer"`。随后 `code/models/answer_client.py` 的 `compose_grounded_answer()` 仅将 `Observation` 及公开摘要序列化给真实模型生成回复，并在 `session_state.model_answer` 中记录 `used_model` 与 `fallback_reason`。
+
+```python
+tool_result = execute_tool_action(action, request) if action else None
+observation = build_observation(tool_result) if tool_result else None
+```
+
+#### Agent 编排与接口入口
+
+`code/agents/customer_service_agent.py` 的 `Lesson20Agent.chat()` 先分流稳定知识（继续走 Hybrid RAG 与 `citations`），实时分支依次执行缺参澄清、工具动作生成、`execute_tool_action()`、`build_observation()` 与 `compose_grounded_answer()`，在 `session_state.tool_calling` 中仅记录 `raw_payload_keys` 顶层键名以供调试台对照裁剪效果。
+
+```text
+POST /chat
+  → 稳定知识：Hybrid RAG → citations → 回答
+  → 实时业务：classify_intent() → pre_tool_clarification()
+      → 缺订单号：返回 clarification，等待补充
+      → 参数齐全：ToolAction → ToolResult(raw_payload) → Observation(summary, facts, omitted_fields) → compose_grounded_answer()
+  → ChatResponse(tool_calls, next_action, session_state)
+```
 
 ### 第 21 版 · 错误分类与降级
 
@@ -152,13 +726,11 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 本版按照第 21 课机制拆解代码实现，重点把错误分类、受控重试、兜底话术和高风险边界摊开观察。实时工具链路由 `degradation/fallbacks.py` 组织确定性回复与演示级故障注入（消息包含「模型抽风」时触发 `ModelServiceError`），移除了第 20 版的 `models/answer_client.py`；稳定知识问题仍通过 `models/llm_client.py` 请求真实聊天模型。
 
-## 核心代码
-
-### 数据结构与错误分类契约
+#### 数据结构与错误分类契约
 
 `code/api/schemas.py` 定义 `RiskLevel`、8 类 `ErrorCategory`（`timeout`、`validation_error`、`not_found`、`forbidden`、`business_error`、`model_unavailable`、`system_error`、`high_risk_write_blocked` 以及无错误时的 `none`）和 `DegradationState`，并扩展 `NextAction` 支持 `transfer_to_human`。`ToolSpec` 增加 `read_only` 与 `risk_level`；`ToolResult`、`Observation` 与 `ToolCallRecord` 记录 `error_category` 和总尝试次数 `attempts`；`ChatResponse` 顶层公开 `risk_level`、`needs_human_approval` 与 `degraded`。同文件声明 `ToolExecutionError` 与 `ModelServiceError`，把底层异常收敛为可分类的状态。
 
-### 工具契约、风险分级与运行时上下文
+#### 工具契约、风险分级与运行时上下文
 
 `code/tools/contracts.py` 通过 `TOOL_SPECS` 声明 `get_order_logistics`、`get_product_inventory` 和 `get_refund_status` 三个工具的参数说明、`read_only=True` 与风险等级（前两者为 `low`，退款进度查询为 `medium`），供执行层判断重试策略并写入调试状态。
 
@@ -166,7 +738,7 @@ Agent 先判断本轮需要稳定知识还是实时业务事实。查订单时�
 
 `code/tools/runtime_context.py` 整理当前用户订单上下文与澄清候选，新增 `order_user_id()` 兼容提取订单所属用户 ID；`public_runtime_context()` 仅输出关联单号和订单数量等公开摘要。课程流程假设请求中的用户身份和订单上下文已由可信业务端校验；直接调用调试接口时，不能将客户端自报身份视为完整生产认证。
 
-### 异常归类与只读工具受控重试
+#### 异常归类与只读工具受控重试
 
 `code/integrations/ecommerce_client.py` 的 `ecommerce_get()` 不再吞掉 HTTP 异常，而是将 `httpx.TimeoutException` 转为 `timeout`，HTTP `404` 转为 `not_found`，`403` 转为 `forbidden`，其余状态码或连接错误转为 `model_unavailable` 并抛出 `ToolExecutionError`。客户端对本机地址关闭环境变量代理解析（`trust_env=not local_backend`），默认访问 `http://127.0.0.1:18081`。
 
@@ -189,13 +761,13 @@ for _ in range(max_attempts):
             break
 ```
 
-### Observation 与降级兜底策略
+#### Observation 与降级兜底策略
 
 `code/observability/observation.py` 的 `build_observation()` 在工具成功时提取物流最新节点（`latest_logistics_event()`）、退款进度或商品库存价格摘要，并记录 `omitted_fields`；在工具失败时透传 `tool_result.error_category`，将 `timeout` 与 `model_unavailable` 的 `next_action` 设为 `fallback_answer`，其余错误设为 `answer_user`。`omitted_fields` 只是省略记录，实际筛选通过重新构造 `summary` 与 `facts` 完成。
 
 `code/degradation/fallbacks.py` 集中维护 8 类错误的 `fallback_answer()` 保守模板话术，确保超时、无权限、未找到或高风险拦截时不编造业务事实。`compose_model_answer()` 负责基于 `Observation` 组织回复，并保留课程演示用的故障注入开关（用户输入含「模型抽风」时抛出 `ModelServiceError`）；真实生产系统中该异常应由模型客户端请求异常或健康状态检查触发。
 
-### Agent 编排与接口入口
+#### Agent 编排与接口入口
 
 `code/agents/customer_service_agent.py` 的 `Lesson21Agent.chat()` 先分流稳定知识问题与实时业务问题。实时分支先调用 `classify_risk()`：若风险为 `high`，不进入工具规划与执行，直接记录 `high_risk_write_blocked` 并返回 `next_action="transfer_to_human"`、`needs_human_approval=True`、`degraded=True`。非高风险请求依次经过缺参澄清、工具执行与 Observation 构建：遇到工具 `timeout` 时记录 `retry_count = attempts - 1` 并返回超时兜底话术；捕获 `ModelServiceError` 时记录 `model_unavailable`，将模板兜底话术与工具已核验的 `observation.summary` 组合返回。`_session_state()` 统一输出 `tool_specs`、`observation` 与 `degradation`。
 
@@ -213,7 +785,7 @@ POST /chat
   → ChatResponse(risk_level, needs_human_approval, degraded, session_state)
 ```
 
-### 沿用的知识检索与日志
+#### 沿用的知识检索与日志
 
 `code/rag/planning.py` 生成检索计划，`knowledge_base.py` 加载 `knowledge_chunks.json`，`index_cache.py` 管理索引与缓存，`hybrid_retrieval.py` 合并向量和关键词召回，`prompting.py` 构建引用及模型消息。`code/embeddings/client.py` 请求 Embedding，`code/models/llm_client.py` 生成稳定知识回答。RAG 证据通过 `citations` 表达，不伪装成工具 Observation，也不制造工具超时或高风险降级事件。
 
