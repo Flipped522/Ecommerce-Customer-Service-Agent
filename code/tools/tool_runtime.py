@@ -1,4 +1,4 @@
-"""第 23 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
+"""第 24 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
 
 from __future__ import annotations
 
@@ -37,9 +37,9 @@ def read_business_tool(action: ToolAction, request: ChatRequest) -> dict[str, An
     return {"product": product}
 
 @observe_tool_execution
-def execute_tool_action(action: ToolAction, request: ChatRequest) -> ToolResult:
+def execute_tool_action(action: ToolAction, request: ChatRequest, tool_specs: dict[str, ToolSpec]) -> ToolResult:
     """执行工具并归一化结果。"""
-    spec = TOOL_SPECS[action.tool_name]
+    spec = tool_specs[action.tool_name]
     attempts = 0
     last_error: ToolExecutionError | None = None
     max_attempts = 2 if spec.read_only else 1

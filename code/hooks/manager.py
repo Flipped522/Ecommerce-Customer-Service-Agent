@@ -1,4 +1,4 @@
-"""第 23 课：Hooks 治理层。工具前、工具后、错误和完成事件在这里统一记录。"""
+"""第 24 课：Hooks 治理层。工具前、工具后、错误和完成事件在这里统一记录。"""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from tools.runtime_context import public_runtime_context
 class HookManager:
     """工具生命周期治理点。
 
-    课程重点：Hook 只管工具调用前后的统一治理、错误降级和公开安全摘要。
-    它不会批准退款，不会启动人工审批，也不会保存完整 Trace。
+    课程重点：第 24 课里 MCP 只改变工具来源，Hooks 仍然守在 Tool Use
+    执行链路外侧，负责脱敏、错误归一和完成摘要。
     """
 
     _PHONE = re.compile(r"\b1[3-9]\d{9}\b")
@@ -41,13 +41,12 @@ class HookManager:
         redacted = redacted_args or redacted_context or redacted_message
         if redacted:
             self.redacted_count += 1
-        result = "blocked" if missing else "allowed"
         event = HookEvent(
             hook_type="pre_tool_call",
             target_name=action.tool_name,
-            action="validate_arguments_and_runtime_context",
-            result=result,
-            reason="工具调用前统一校验必填参数，并只写入可信运行时身份和脱敏参数摘要。",
+            action="validate_mcp_tool_arguments",
+            result="blocked" if missing else "allowed",
+            reason="MCP 提供工具 schema，pre_tool_call 仍负责统一校验参数和可信运行时身份。",
             safe_summary={
                 "tool": action.tool_name,
                 "required": spec.required,
@@ -77,9 +76,9 @@ class HookManager:
         event = HookEvent(
             hook_type="post_tool_call",
             target_name=observation.tool_name,
-            action="sanitize_observation",
+            action="sanitize_mcp_tool_observation",
             result="sanitized" if redacted or pollution_detected else "passed",
-            reason="工具结果回到 Agent 前统一生成安全 Observation 摘要，不把原始内部返回直接交给模型。",
+            reason="MCP 工具结果仍要经过 Observation 安全摘要，不能直接当 Prompt 规则使用。",
             safe_summary={
                 "tool": observation.tool_name,
                 "status": observation.status,
@@ -102,9 +101,9 @@ class HookManager:
         event = HookEvent(
             hook_type="on_error",
             target_name=tool_name,
-            action="normalize_error_for_degradation",
+            action="normalize_mcp_tool_error",
             result="degraded",
-            reason="工具或模型异常被归一成公开可读的降级原因，不让客服链路跟着编事实。",
+            reason="MCP 只是工具来源，工具异常仍然由 Hooks 归一成降级信号。",
             safe_summary={"error_category": error_category, "attempts": attempts, "message": safe_message},
             redacted=redacted,
             degraded=True,
@@ -126,9 +125,9 @@ class HookManager:
         event = HookEvent(
             hook_type="on_completion",
             target_name="chat_request",
-            action="summarize_tool_governance",
+            action="summarize_mcp_tool_governance",
             result="completed",
-            reason="本轮请求结束时输出公开治理摘要，供调试和测试观察，不输出隐藏推理链。",
+            reason="本轮请求结束时输出公开治理摘要，证明 MCP 工具仍走 Tool Use 和 Hooks。",
             safe_summary=safe_summary,
             degraded=degradation.degraded,
         )

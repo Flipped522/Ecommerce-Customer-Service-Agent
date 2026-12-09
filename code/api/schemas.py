@@ -1,4 +1,4 @@
-"""第 23 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
+"""第 24 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ NextAction = Literal["answer_user", "ask_clarification", "fallback_answer", "tra
 
 RiskLevel = Literal["low", "medium", "high"]
 
-ErrorCategory = Literal["none", "timeout", "not_found", "forbidden", "model_unavailable", "high_risk_write_blocked"]
+ErrorCategory = Literal["none", "timeout", "not_found", "forbidden", "business_unavailable", "model_unavailable", "high_risk_write_blocked"]
 
 HookType = Literal["pre_tool_call", "post_tool_call", "on_error", "on_completion"]
 
@@ -41,6 +41,49 @@ class ToolSpec(BaseModel):
     parameters_schema: dict[str, str]
     read_only: bool
     risk_level: RiskLevel
+
+class MCPToolDefinition(BaseModel):
+    """MCPToolDefinition 承载本课逐步长出的 Agent 模块能力。"""
+    name: str
+    description: str
+    required: list[str]
+    parameters_schema: dict[str, str]
+    read_only: bool
+    risk_level: RiskLevel
+    resource_uris: list[str] = Field(default_factory=list)
+    prompt_ids: list[str] = Field(default_factory=list)
+
+    def to_tool_spec(self) -> ToolSpec:
+        """把 MCP-style 工具定义转换成课程内部统一使用的 ToolSpec。"""
+        return ToolSpec(
+            name=self.name,
+            description=self.description,
+            required=self.required,
+            parameters_schema=self.parameters_schema,
+            read_only=self.read_only,
+            risk_level=self.risk_level,
+        )
+
+class MCPResource(BaseModel):
+    """MCPResource 承载本课逐步长出的 Agent 模块能力。"""
+    uri: str
+    title: str
+    content: str
+
+class MCPPrompt(BaseModel):
+    """MCPPrompt 承载本课逐步长出的 Agent 模块能力。"""
+    prompt_id: str
+    title: str
+    content: str
+
+class MCPBindingSummary(BaseModel):
+    """MCPBindingSummary 承载本课逐步长出的 Agent 模块能力。"""
+    tool_source: str
+    selected_tool: str | None
+    available_tools: list[str]
+    resources: list[str]
+    prompts: list[str]
+    boundary: str
 
 class ToolAction(BaseModel):
     """ToolAction 承载本课逐步长出的 Agent 模块能力。"""
@@ -130,6 +173,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallRecord]
     hook_events: list[HookEvent]
     hook_completion: HookCompletion
+    mcp_context: MCPBindingSummary
     clarification: ClarificationRequest | None = None
     next_action: NextAction
     risk_level: RiskLevel

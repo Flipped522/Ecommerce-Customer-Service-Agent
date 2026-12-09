@@ -1,11 +1,10 @@
-"""第 23 课：Observation 压缩层。原始工具结果在这里变成安全摘要。"""
+"""第 24 课：Observation 压缩层。原始工具结果在这里变成安全摘要。"""
 
 from __future__ import annotations
 
 from typing import Any
 
 from api.schemas import *
-from integrations.ecommerce_client import normalize_product_fact
 from tools.runtime_context import *
 
 
@@ -17,7 +16,7 @@ def latest_logistics_event(logistics: dict[str, Any] | None) -> str:
     if isinstance(events, list) and events:
         first = events[0]
         if isinstance(first, dict):
-            return str(first.get("description") or first.get("status") or first.get("occurredAt") or "暂无物流轨迹")
+            return str(first.get("content") or first.get("description") or first.get("status") or logistics.get("latestUpdate") or first.get("occurredAt") or "暂无物流轨迹")
         return str(first)
     return str(logistics.get("latestUpdate") or logistics.get("status") or "暂无物流轨迹")
 
@@ -25,7 +24,7 @@ def build_observation(tool_result: ToolResult) -> Observation:
     """把内部结果压缩成 Observation。"""
     payload = tool_result.raw_payload
     if tool_result.status == "error":
-        next_action: NextAction = "fallback_answer" if tool_result.error_category in {"timeout", "model_unavailable"} else "answer_user"
+        next_action: NextAction = "fallback_answer" if tool_result.error_category in {"timeout", "business_unavailable", "model_unavailable"} else "answer_user"
         return Observation(
             tool_name=tool_result.tool_name,
             status="error",

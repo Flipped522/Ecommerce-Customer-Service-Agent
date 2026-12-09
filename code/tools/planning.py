@@ -1,4 +1,4 @@
-"""第 23 课：工具规划和意图识别。这里决定走只读工具、澄清还是高风险边界。"""
+"""第 24 课：工具规划和意图识别。这里决定走只读工具、澄清还是高风险边界。"""
 
 from __future__ import annotations
 
@@ -69,14 +69,14 @@ def pre_tool_clarification(request: ChatRequest, intent: Intent) -> Clarificatio
         )
     return None
 
-def plan_tool_action(request: ChatRequest, intent: Intent) -> ToolAction | None:
+def plan_tool_action(request: ChatRequest, intent: Intent, tool_specs: dict[str, ToolSpec]) -> ToolAction | None:
     """把意图转换成结构化工具 Action。"""
     order_id = extract_order_id(request.user_message)
-    if intent == "order_query" and order_id:
-        return ToolAction(tool_name="get_order_logistics", arguments={"order_id": order_id}, reason="用户已提供订单号，可以查询物流工具。")
-    if intent == "refund_status_query" and order_id:
-        return ToolAction(tool_name="get_refund_status", arguments={"order_id": order_id}, reason="用户只询问退款进度，可以调用只读查询工具。")
+    if intent == "order_query" and order_id and "get_order_logistics" in tool_specs:
+        return ToolAction(tool_name="get_order_logistics", arguments={"order_id": order_id}, reason="MCP 目录声明物流工具可用，Tool Use 选择它查询订单物流。")
+    if intent == "refund_status_query" and order_id and "get_refund_status" in tool_specs:
+        return ToolAction(tool_name="get_refund_status", arguments={"order_id": order_id}, reason="MCP 目录声明退款进度是只读工具，Tool Use 可以查询状态。")
     sku = extract_sku(request.user_message)
-    if intent == "product_consult" and sku:
-        return ToolAction(tool_name="get_product_inventory", arguments={"sku": sku}, reason="用户询问商品库存或价格，可以调用商品工具。")
+    if intent == "product_consult" and sku and "get_product_inventory" in tool_specs:
+        return ToolAction(tool_name="get_product_inventory", arguments={"sku": sku}, reason="MCP 目录声明商品库存价格工具可用，Tool Use 选择它查询实时事实。")
     return None

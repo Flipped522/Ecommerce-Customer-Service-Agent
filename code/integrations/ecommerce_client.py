@@ -1,4 +1,4 @@
-"""第 23 课：小哲电商后端只读客户端。业务事实读取集中在集成层。"""
+"""第 24 课：小哲电商后端只读客户端。业务事实读取集中在集成层。"""
 
 from __future__ import annotations
 
@@ -52,9 +52,9 @@ def ecommerce_get(
             raise ToolExecutionError("not_found", "业务接口没有查到对应记录。") from error
         if status_code == 403:
             raise ToolExecutionError("forbidden", "当前用户无权查看这条业务记录。") from error
-        raise ToolExecutionError("model_unavailable", "业务接口暂时不可用。") from error
+        raise ToolExecutionError("business_unavailable", "业务接口暂时不可用。") from error
     except httpx.RequestError as error:
-        raise ToolExecutionError("model_unavailable", "业务接口暂时不可用。") from error
+        raise ToolExecutionError("business_unavailable", "业务接口暂时不可用。") from error
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return None

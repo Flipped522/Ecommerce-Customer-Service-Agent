@@ -1,4 +1,4 @@
-"""第 23 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
+"""第 24 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ from observability.observation import *
 from degradation.fallbacks import *
 from models.answer_client import *
 from hooks.manager import HookManager
+from mcp_catalog.catalog import MCP_CATALOG
 
 
-class Lesson23Agent:
-    """Hooks 治理版 Agent。"""
+class Lesson24Agent:
+    """MCP 与 Tool Use 关系版 Agent。"""
 
     def __init__(self) -> None:
         """初始化课程对象需要的协作模块，让 main.py 保持薄入口。"""
@@ -31,6 +32,8 @@ class Lesson23Agent:
         """处理聊天请求并交给 Agent 编排。"""
         load_course_env()
         hooks = HookManager()
+        tool_specs = MCP_CATALOG.to_tool_specs()
+        log_course_event("MCP_DISCOVERED", "已从 MCP Catalog 发现本课工具", teaching=True, tool_names=list(tool_specs))
         self._message_count_by_session[request.session_id] = self._message_count_by_session.get(request.session_id, 0) + 1
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
@@ -38,9 +41,10 @@ class Lesson23Agent:
         risk_level = classify_risk(intent, request.user_message)
 
         if risk_level == "high":
+            mcp_context = MCP_CATALOG.binding_summary(None, risk_level)
             degradation = DegradationState(degraded=True, error_category="high_risk_write_blocked", fallback_message=fallback_answer("high_risk_write_blocked"))
             completion = hooks.on_completion(next_action="transfer_to_human", risk_level=risk_level, degradation=degradation)
-            session_state = self._session_state(request, message_count, None, None, None, degradation, hooks, completion)
+            session_state = self._session_state(request, message_count, None, None, None, degradation, hooks, completion, mcp_context)
             return ChatResponse(
                 session_id=request.session_id,
                 answer=degradation.fallback_message or "",
@@ -49,26 +53,28 @@ class Lesson23Agent:
                 tool_calls=[],
                 hook_events=hooks.events,
                 hook_completion=completion,
+                mcp_context=mcp_context,
                 next_action="transfer_to_human",
                 risk_level=risk_level,
                 needs_human_approval=True,
                 degraded=True,
-                reasoning_summary=["Hooks 可以记录高风险边界，但不能替代 HITL 审批。", "当前只返回转人工口径，不启动审批流程。"],
+                reasoning_summary=["MCP 可以提供高风险边界资源和转人工 Prompt。", "它不能替代后续 HITL 审批，也不能把退款变成普通工具调用。"],
                 session_state=session_state,
             )
 
         clarification = pre_tool_clarification(request, intent)
-        action = None if clarification else plan_tool_action(request, intent)
-        log_course_event("TOOL_PLANNED", "工具动作与前置澄清已确定", teaching=True, tool_name=getattr(action, "tool_name", None), needs_clarification=clarification is not None)
+        action = None if clarification else plan_tool_action(request, intent, tool_specs)
+        log_course_event("TOOL_PLANNED", "已按 MCP Schema 生成工具动作", teaching=True, tool_name=getattr(action, "tool_name", None), needs_clarification=clarification is not None)
+        mcp_context = MCP_CATALOG.binding_summary(action, risk_level)
         tool_result = None
         observation = None
         if action:
-            spec = TOOL_SPECS[action.tool_name]
+            spec = tool_specs[action.tool_name]
             hooks.pre_tool_call(action, request, spec)
-            log_course_event("HOOK_PRE_TOOL", "pre_tool_call Hook 已完成参数与风险检查", teaching=True, tool_name=action.tool_name)
-            tool_result = execute_tool_action(action, request)
+            log_course_event("HOOK_PRE_TOOL", "调用前 Hook 已校验 MCP 工具动作", teaching=True, tool_name=action.tool_name)
+            tool_result = execute_tool_action(action, request, tool_specs)
             observation = hooks.post_tool_call(build_observation(tool_result))
-            log_course_event("HOOK_POST_TOOL", "post_tool_call Hook 已治理 Observation", teaching=True, status=observation.status, next_action=observation.next_action)
+            log_course_event("MCP_OBSERVATION", "MCP 工具结果已治理为 Observation", teaching=True, status=observation.status, next_action=observation.next_action)
             if observation.status == "error":
                 hooks.on_error(action.tool_name, observation.error_category, observation.summary, tool_result.attempts)
 
@@ -77,14 +83,14 @@ class Lesson23Agent:
         if clarification:
             answer = f"{clarification.message} " + "；".join(f"{candidate.value}（{candidate.hint}）" for candidate in clarification.candidates)
         elif observation:
-            if observation.status == "error" and observation.error_category == "timeout":
+            if observation.status == "error":
+                answer = fallback_answer("timeout") if observation.error_category == "timeout" else observation.summary
                 degradation = DegradationState(
                     degraded=True,
-                    error_category="timeout",
+                    error_category=observation.error_category,
                     retry_count=(tool_result.attempts - 1) if tool_result else 0,
-                    fallback_message=fallback_answer("timeout"),
+                    fallback_message=answer,
                 )
-                answer = degradation.fallback_message or ""
             else:
                 try:
                     answer = compose_model_answer(observation, request.user_message)
@@ -98,8 +104,7 @@ class Lesson23Agent:
             next_action = "fallback_answer"
         tool_calls = [ToolCallRecord(action=action, observation=observation, attempts=tool_result.attempts)] if action and observation and tool_result else []
         completion = hooks.on_completion(next_action=next_action, risk_level=risk_level, degradation=degradation)
-        log_course_event("HOOK_COMPLETE", "on_completion Hook 已记录本轮完成状态", teaching=True, next_action=next_action)
-        session_state = self._session_state(request, message_count, clarification, action, observation, degradation, hooks, completion)
+        session_state = self._session_state(request, message_count, clarification, action, observation, degradation, hooks, completion, mcp_context)
         return ChatResponse(
             session_id=request.session_id,
             answer=answer,
@@ -108,15 +113,16 @@ class Lesson23Agent:
             tool_calls=tool_calls,
             hook_events=hooks.events,
             hook_completion=completion,
+            mcp_context=mcp_context,
             clarification=clarification,
             next_action=next_action,
             risk_level=risk_level,
             needs_human_approval=False,
             degraded=degradation.degraded,
             reasoning_summary=[
-                "工具调用前由 pre_tool_call 统一校验参数和 Runtime Context。",
-                "工具调用后由 post_tool_call 统一生成安全 Observation 摘要。",
-                "异常交给 on_error 归一降级，本轮结束交给 on_completion 生成公开治理摘要。",
+                "MCP 目录提供工具说明、边界资源和 Observation Prompt。",
+                "Tool Use 仍负责选择工具、填参数、执行工具和组织 Observation。",
+                "Hooks 继续负责调用前后治理、异常降级和完成摘要。",
             ],
             session_state=session_state,
         )
@@ -131,10 +137,11 @@ class Lesson23Agent:
         degradation: DegradationState,
         hooks: HookManager,
         completion: HookCompletion,
+        mcp_context: MCPBindingSummary,
     ) -> dict[str, Any]:
         """取得当前会话的轻量状态，避免把临时记忆散落在处理流程里。"""
         return {
-            "agent_version": "lesson-23-hooks-governance",
+            "agent_version": "lesson-24-mcp-tool-use",
             "message_count": message_count,
             "runtime_context": {
                 "user_id": request.runtime_user_id,
@@ -143,8 +150,16 @@ class Lesson23Agent:
                 "risk_level": request.runtime_risk_level,
                 "page_context": public_runtime_context(request),
             },
+            "mcp": {
+                "tool_source": mcp_context.tool_source,
+                "available_tools": mcp_context.available_tools,
+                "selected_tool": mcp_context.selected_tool,
+                "resources": mcp_context.resources,
+                "prompts": mcp_context.prompts,
+                "boundary": mcp_context.boundary,
+            },
             "tool_calling": {
-                "tool_specs": [spec.model_dump() for spec in TOOL_SPECS.values()],
+                "tool_specs": [spec.model_dump() for spec in MCP_CATALOG.to_tool_specs().values()],
                 "clarification": clarification.model_dump() if clarification else None,
                 "planned_action": action.model_dump() if action else None,
                 "observation": observation.model_dump() if observation else None,
@@ -155,15 +170,17 @@ class Lesson23Agent:
                 "safe_trace_summary": completion.safe_summary,
             },
             "degradation": degradation.model_dump(),
-            "next_gap": "工具链路有了统一治理点；但工具定义仍写死在这一版客服 Agent 里，下一课要解释 MCP 为什么适合在 Tool Use 成熟后出现。",
+            "next_gap": "工具链路有了统一治理点，工具定义也能从标准化来源复用；但退款、补偿、取消订单这类动钱动作，仍然必须交给后续受控流程和人工审批。",
         }
-
 
 def health() -> dict[str, str]:
     """返回当前课程健康状态。"""
-    return {"status": "ok", "lesson": "23"}
-
+    return {"status": "ok", "lesson": "24"}
 
 def capabilities() -> dict[str, Any]:
     """返回当前课程能力开关。"""
     return load_agent_capabilities()
+
+def chat(request: ChatRequest) -> ChatResponse:
+    """处理聊天请求并交给 Agent 编排。"""
+    return agent.chat(request)

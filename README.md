@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 23 版：将真实电商多工具调用前的参数与身份校验、调用后的 Observation 脱敏与防污染、工具/模型异常降级以及本轮公开完成摘要统一收拢到 Hooks 治理层，由真实大模型基于净化后的 `Observation` 生成客服话术，并明确 Hooks 只记录高风险边界而不替代 HITL 审批。
+当前为第 24 版：将只读电商工具的定义从单个 Agent 内部抽离到本地 MCP 风格目录（`MCPCatalog`），统一暴露 Tool schema、边界 Resource 与 Observation/转人工 Prompt，再由 Tool Use 链路完成意图规划、缺参澄清与实时业务事实查询，继续经过 Hooks 生命周期治理与真实大模型组织回复，并明确 MCP 只提供标准化能力来源而不替代 Tool Use、Hooks 或 HITL 审批。
 
 ## 版本演进与核心代码
 
@@ -896,6 +896,65 @@ POST /chat
   → ChatResponse(answer, tool_calls, hook_events, hook_completion, session_state[hooks])
 ```
 
+### 第 24 版 · MCP 与 Tool Use
+
+当只读业务工具需要在不同 Agent 或多个版本间复用时，把工具契约 `TOOL_SPECS` 写死在单个 Agent 的 `tools/contracts.py` 中会导致定义、业务边界说明和回复口径重复维护。当前版本新增本地 MCP 风格目录 `MCPCatalog`，将物流、商品库存与退款进度三个只读工具连同各自的边界 Resource 与 Observation/转人工 Prompt 统一收口到标准化目录中，再转换为内部 `ToolSpec` 交给既有 Tool Use 与 Hooks 链路执行。
+
+本版按第 24 课结构新增 `mcp_catalog/catalog.py`（使用 `mcp_catalog` 命名避免与外部 `mcp` 包冲突），将 `tools/contracts.py` 收敛为仅导出 `ToolSpec` 类型，并将规划层、执行层、Hooks 动作名与降级错误分类同步升级到 MCP 语境。本版明确能力边界：本地 MCP 风格目录用于展示“工具/资源/Prompt 标准化来源”与 Tool Use 的分工，不等于远程 MCP Server，不保存假业务数据，也不替代 Hooks 治理、RAG、Workflow、HITL 审批或 Trace/Eval 平台。
+
+#### 数据结构与能力声明
+
+`code/api/schemas.py` 新增 4 个 MCP 相关契约模型：`MCPToolDefinition`（在 `ToolSpec` 字段基础上补充 `resource_uris` 与 `prompt_ids`，并提供 `to_tool_spec()` 转换方法）、`MCPResource`、`MCPPrompt` 与 `MCPBindingSummary`（记录 `tool_source`、`selected_tool`、`available_tools`、`resources`、`prompts` 与 `boundary`），并在 `ChatResponse` 顶层暴露 `mcp_context`。同时 `ErrorCategory` 新增 `business_unavailable`，将业务后端异常与模型服务异常清晰区分。`code/agent_capabilities.json` 点亮 `mcp`、`mcp_tools`、`mcp_resources`、`mcp_prompts` 等开关，并在 `disabled_reasons` 中保持 `workflow`、`human_approval`、`memory`、`trace` 与 `evaluation` 为未开启状态。
+
+#### 本地 MCP 风格目录（Tool / Resource / Prompt）
+
+`code/mcp_catalog/catalog.py` 的 `MCPCatalog`（模块级单例 `MCP_CATALOG`）集中维护三类标准化内容：
+
+- **Tools**：声明 `get_order_logistics`（低风险）、`get_product_inventory`（低风险）与 `get_refund_status`（中风险）三个只读工具，并分别绑定对应边界资源 URI 与 `prompt://xiaozhe/tool-observation`。
+- **Resources**：维护 `resource://xiaozhe/tools/logistics-boundary`、`product-boundary`、`refund-status-boundary` 及 `resource://xiaozhe/high-risk-boundary` 四份稳定边界说明，可通过 `read_resource()` 读取。
+- **Prompts**：维护 `prompt://xiaozhe/tool-observation` 与 `prompt://xiaozhe/handoff-boundary` 两份统一口径，可通过 `get_prompt()` 读取。
+- **转换与绑定摘要**：`to_tool_specs()` 将目录工具批量转换为下游 Tool Use 所需的 `dict[str, ToolSpec]`；`binding_summary()` 按高风险拦截、未命中工具、选中具体工具三种场景生成 `MCPBindingSummary`，向调试台公开本轮绑定的工具、资源、Prompt 与边界声明。
+
+```python
+tool_specs = MCP_CATALOG.to_tool_specs()
+action = None if clarification else plan_tool_action(request, intent, tool_specs)
+mcp_context = MCP_CATALOG.binding_summary(action, risk_level)
+if action:
+    spec = tool_specs[action.tool_name]
+    hooks.pre_tool_call(action, request, spec)
+    tool_result = execute_tool_action(action, request, tool_specs)
+    observation = hooks.post_tool_call(build_observation(tool_result))
+```
+
+#### 工具契约解耦与 Tool Use 规划执行
+
+`code/tools/contracts.py` 移除写死的 `TOOL_SPECS` 字典，仅导出 `ToolSpec` 类型，工具定义全部来自 `MCP_CATALOG.to_tool_specs()`。`code/tools/planning.py` 的 `plan_tool_action(request, intent, tool_specs)` 与 `code/tools/tool_runtime.py` 的 `execute_tool_action(action, request, tool_specs)` 均改为接收外部注入的 `tool_specs`，由 Tool Use 负责意图识别、风险分级、缺订单号澄清（依赖 `code/tools/runtime_context.py` 的可信用户订单上下文）、按 MCP Schema 规划动作以及只读超时重试（`max_attempts = 2`）。
+
+`code/integrations/ecommerce_client.py` 继续访问本机 Compose 映射的 `http://127.0.0.1:18081` 并透传可信身份头，同时将非 404/403 的 HTTP 异常与连接异常统一归类为 `ToolExecutionError("business_unavailable", ...)`。`code/observability/observation.py` 的 `build_observation()` 将 `business_unavailable` 纳入 `fallback_answer` 兜底路径；`code/degradation/fallbacks.py` 的 `fallback_answer("high_risk_write_blocked")` 明确提示“MCP 可以提供边界说明，但不能自动执行或替代人工审批”。
+
+#### Hooks 外侧治理与 Agent 编排
+
+`code/hooks/manager.py` 的 `HookManager` 继续守在 Tool Use 执行链路外侧，四个卡口动作名明确对应 MCP 治理分工：`pre_tool_call`（`validate_mcp_tool_arguments`）校验参数与可信 `runtime_user_id`、`post_tool_call`（`sanitize_mcp_tool_observation`）执行脱敏与防提示注入、`on_error`（`normalize_mcp_tool_error`）归一错误降级、`on_completion`（`summarize_mcp_tool_governance`）汇总公开治理统计。
+
+`code/agents/customer_service_agent.py` 的 `Lesson24Agent.chat()` 在每轮入口先通过 `MCP_CATALOG.to_tool_specs()` 发现工具并记录 `MCP_DISCOVERED` 日志：高风险诉求（`risk_level == "high"`）直接绑定 `high-risk-boundary` 资源与 `handoff-boundary` Prompt 后拦截转人工；中低风险请求经澄清、MCP 工具规划、Hooks 前后治理与 `code/models/answer_client.py` 的 `compose_model_answer()` 生成最终回复，并在 `ChatResponse.mcp_context` 与 `session_state.mcp` 中公开工具来源、选中工具、绑定资源、Prompt 与边界说明。`code/main.py`、`code/api/routes.py`（`/health` 返回 `lesson: "24"`）、`code/config/settings.py` 与 `code/course_runtime/course_logging.py` 继续承担薄入口、配置读取与结构化教学日志。
+
+```text
+POST /chat
+  → MCP_CATALOG.to_tool_specs() 发现 MCP 工具目录
+  → classify_intent() → classify_risk()
+      → high（退款/取消/补偿）：MCP_CATALOG.binding_summary(None, "high")
+          → 绑定 high-risk-boundary + handoff-boundary → hooks.on_completion() → transfer_to_human
+      → low / medium：pre_tool_clarification()
+          → 缺订单号：返回 clarification → hooks.on_completion()
+          → 参数齐全：plan_tool_action(..., tool_specs) → MCP_CATALOG.binding_summary(action, risk_level)
+              → hooks.pre_tool_call(validate_mcp_tool_arguments)
+              → execute_tool_action(..., tool_specs)（只读超时最多重试 1 次）
+              → build_observation() → hooks.post_tool_call(sanitize_mcp_tool_observation)
+              → 工具报错则 hooks.on_error()；正常则交 compose_model_answer()（异常时降级兜底）
+              → hooks.on_completion(summarize_mcp_tool_governance)
+  → ChatResponse(answer, tool_calls, hook_events, hook_completion, mcp_context, session_state[mcp, hooks])
+```
+
 ## 本地运行
 
 在项目根目录启动 MySQL 和 Java 电商后端：
@@ -914,14 +973,14 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
 ```
 
-已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版聚焦只读业务工具与 Hooks 治理，无需额外配置 Embedding 模型）。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版聚焦 MCP 风格工具目录、Tool Use 与 Hooks 治理，无需额外配置 Embedding 模型）。
 
 电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`（或 `ECOMMERCE_BASE_URL`）。
 
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"23"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"24"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -930,27 +989,28 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-- **正常只读工具 + Hooks 治理链路**：发送「`请帮我查一下 SO20260602103000009-a1000009 的物流到哪了`」（或查商品库存、退款进度），聊天区只展示面向用户的业务结论，不暴露原始业务载荷或治理细节；观察台和 `/chat` 响应中的 `hook_events` 依次出现 `pre_tool_call` → `post_tool_call` → `on_completion`，`hook_completion` 与 `session_state.hooks` 汇总触达工具、脱敏次数与公开摘要。
-- **缺参澄清与高风险边界拦截**：不带订单号询问物流时触发 `clarification`（`next_action="ask_clarification"`，`tool_calls=[]`）；发送「`直接退款，马上给我退钱`」或赔偿/补偿诉求时不执行工具，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`，且 `hook_completion.risk_hit_count` 为 `1`，体现“Hooks 记录高风险边界，但不替代 HITL 审批”。
-- **异常降级与能力边界**：工具查询超时或用户输入包含「`模型抽风`」触发 `ModelServiceError` 时，`hook_events` 出现 `on_error`（`degraded=true`），`hook_completion.degraded_count` 递增并退回保守话术而不编造事实。本版尚未接入 MCP、售后 Workflow、HITL 审批流、Memory、完整 Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
+- **MCP 目录发现 + Tool Use + Hooks 联合链路**：发送「`请帮我查一下 SO20260602103000009-a1000009 的物流到哪了`」（或查商品库存、退款进度），聊天区仅展示面向用户的业务结论；观察台和 `/chat` 响应中的 `mcp_context` 与 `session_state.mcp` 展示 `tool_source="mcp_catalog"`、`selected_tool="get_order_logistics"`、绑定的 `resource://xiaozhe/tools/logistics-boundary` 与 `prompt://xiaozhe/tool-observation`；「Hook 事件」区块依次出现 `pre_tool_call`（`validate_mcp_tool_arguments`）→ `post_tool_call`（`sanitize_mcp_tool_observation`）→ `on_completion`（`summarize_mcp_tool_governance`）。
+- **缺参澄清与高风险边界拦截**：不带订单号询问物流时触发 `clarification`（`next_action="ask_clarification"`，`selected_tool=null`，`tool_calls=[]`）；发送「`直接退款，马上给我退钱`」或赔偿/补偿诉求时不执行工具，`mcp_context` 绑定 `resource://xiaozhe/high-risk-boundary` 与 `prompt://xiaozhe/handoff-boundary`，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`，`hook_completion.risk_hit_count` 为 `1`，体现“MCP 提供高风险边界资源，但不替代 HITL 审批”。
+- **异常降级与能力边界**：业务后端不可用（`business_unavailable`）、查询超时（`timeout`）或用户输入包含「`模型抽风`」触发 `ModelServiceError` 时，`hook_events` 出现 `on_error`（`normalize_mcp_tool_error`，`degraded=true`），`hook_completion.degraded_count` 递增并退回保守话术。本版尚未接入售后 Workflow、HITL 审批流、Memory、完整 Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py
-├── api/                  # HTTP 接口与 Hooks / Tool / 澄清 / 降级请求响应契约
-├── agents/               # Lesson23Agent 编排（串联 Hooks、工具、压缩与降级）
+├── api/                  # HTTP 接口与 MCP / Hooks / Tool / 澄清 / 降级请求响应契约
+├── agents/               # Lesson24Agent 编排（串联 MCP 目录、Tool Use、Hooks、压缩与降级）
 ├── config/               # 配置与能力声明读取
-├── hooks/                # HookManager 生命周期治理层（pre/post/error/completion、脱敏与防污染）
-├── tools/                # 三工具契约、意图与风险规划、缺参澄清、运行时上下文与工具执行
-├── integrations/         # 电商只读 HTTP 客户端、委派身份头与异常分类
+├── mcp_catalog/          # MCPCatalog 本地 MCP 风格目录（Tool / Resource / Prompt 与绑定摘要）
+├── hooks/                # HookManager 生命周期治理层（MCP 工具参数校验、结果净化、错误归一与完成摘要）
+├── tools/                # ToolSpec 契约导出、意图与风险规划、缺参澄清、运行时上下文与工具执行
+├── integrations/         # 电商只读 HTTP 客户端、委派身份头与异常分类（含 business_unavailable）
 ├── observability/        # Observation 安全摘要压缩与省略字段记录
-├── degradation/          # 超时、模型不可用与高风险拦截降级模板
+├── degradation/          # 超时、模型不可用与高风险 MCP 边界降级模板
 ├── models/               # 基于安全 Observation 的真实大模型回答层与异常抛出
 ├── agent_capabilities.json
 ├── course_runtime/       # 独立项目保留的共享日志模块
 └── requirements.txt      # 独立项目依赖
 ```
 
-后端业务模块与第 23 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
+后端业务模块与第 24 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
