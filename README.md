@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 21 版：在真实电商业务事实读取链路上增加错误分类、只读工具超时重试、模板兜底与高风险写操作前置拦截，并通过 `risk_level`、`needs_human_approval` 和 `degraded` 公开处理边界。订单、物流和商品事实来自电商后端或当前用户运行时上下文；稳定规则继续走 Hybrid RAG 与 citations。
+当前为第 22 版：把小哲电商后端的实时商品库存价格工具与稳定商品知识 RAG 联合起来回答商品咨询，并由真实大模型严格基于受控 Tool Observation 与 RAG `citations` 生成带来源边界的客服话术，同时继续阻断退款、取消和补偿等高风险售后动作。
 
 ## 版本演进与核心代码
 
@@ -722,7 +722,7 @@ POST /chat
 
 ### 第 21 版 · 错误分类与降级
 
-实时业务接口和模型服务可能出现超时、查无记录、越权访问或服务不可用，用户也可能直接提出退款、取消与补偿等写操作诉求。当前版本引入 8 类 `ErrorCategory` 与 `RiskLevel`：高风险写操作在进入工具规划前直接阻断并给出转人工口径；只读工具遇到 `timeout` 时最多自动重试一次，仍失败则进入模板降级；模型回答异常时回退到模板口径并保留工具已核验的 `Observation` 摘要。
+实时业务接口和模型服务可能出现超时、查无记录、越权访问或服务不可用，用户也可能直接提出退款、取消与补偿等写操作诉求。这一版引入 8 类 `ErrorCategory` 与 `RiskLevel`：高风险写操作在进入工具规划前直接阻断并给出转人工口径；只读工具遇到 `timeout` 时最多自动重试一次，仍失败则进入模板降级；模型回答异常时回退到模板口径并保留工具已核验的 `Observation` 摘要。
 
 本版按照第 21 课机制拆解代码实现，重点把错误分类、受控重试、兜底话术和高风险边界摊开观察。实时工具链路由 `degradation/fallbacks.py` 组织确定性回复与演示级故障注入（消息包含「模型抽风」时触发 `ModelServiceError`），移除了第 20 版的 `models/answer_client.py`；稳定知识问题仍通过 `models/llm_client.py` 请求真实聊天模型。
 
@@ -791,6 +791,52 @@ POST /chat
 
 `code/course_runtime/course_logging.py` 提供共享日志及工具执行观察，保留为项目内模块，支持直接运行 `python code/main.py`。
 
+### 第 22 版 · Tool + RAG 商品回答
+
+商品咨询不能只靠单边能力：仅用 RAG 只能给出静态卖点和活动规则，无法得知此刻是否有货与最新活动价；仅用 Tool 虽能查到实时库存与价格，却缺少面向场景的卖点说明和活动叠加依据。当前版本把小哲电商后端的实时商品工具和稳定商品知识 RAG 合并到同一轮商品咨询链路中，先查实时事实再补稳定知识，并交给真实大模型基于双源证据组织回复，同时继续拦住退款、取消和补偿等高风险售后动作。
+
+为聚焦“实时工具事实 + 稳定知识 RAG”双源融合主线，本版按第 22 课结构收敛了目录：新增 `rag/product_knowledge.py` 与 `models/answer_client.py`，升级场景词 SKU 匹配和商品事实规整，同时移除第 21 课的 `degradation/`、`observability/`、`embeddings/`、`models/llm_client.py` 以及重型 Hybrid RAG 脚手架，`tools/contracts.py` 与 `tools/runtime_context.py` 保留轻量化占位。
+
+#### 数据结构与能力契约
+
+`code/api/schemas.py` 收敛为商品联合问答所需的最小契约：`Intent` 聚焦 `general_chat`、`product_consult`、`refund_request`、`unknown`；`NextAction` 保留 `answer_user`、`fallback_answer`、`transfer_to_human`。RAG 侧保留 `KnowledgeChunk`、`KnowledgeHit` 与 `Citation`，Tool 侧保留 `ToolAction`、`Observation` 与 `ToolCallRecord`，最终在 `ChatResponse` 顶层同时输出 `tool_calls` 与 `citations`。`code/agent_capabilities.json` 开启 `tool_rag_joint_answer` 与 `real_llm_answer`，并在 `disabled_reasons` 中标明售后工作流、人工审批、结构化澄清、Hooks、Trace 与 Evaluation 尚未接入。
+
+#### 商品意图、风险拦截与场景 SKU 规划
+
+`code/tools/planning.py` 的 `classify_intent()` 识别高风险 `refund_request` 与 `product_consult`，`classify_risk()` 将退款、赔偿、补偿等表达标记为 `high`。相较第 21 课只按精确 SKU 或完整商品名匹配，本版新增 `extract_product_sku()`：遍历电商实时商品目录，先做大小写无关的 `code` 精确匹配，再结合商品 `name`、`scenarioTags` 与 `description` 匹配「降噪」「耳机」「通勤」「差旅」「音箱」等场景词定位候选 SKU；低风险商品咨询定位到 SKU 后，由 `plan_tool_action()` 生成 `get_product_inventory` 动作。`code/tools/contracts.py` 与 `code/tools/runtime_context.py` 在本版作为轻量化占位保留目录层级。
+
+#### 实时商品事实读取与 Observation 构造
+
+`code/integrations/ecommerce_client.py` 的 `ecommerce_get()` 与 `product_catalog_from_ecommerce()` 请求本机 Compose 映射的 `http://127.0.0.1:18081/api/products`（对本机地址关闭环境变量代理），`product_fact_from_ecommerce()` 按 SKU 检索目标商品，`normalize_product_fact()` 将后端嵌套的商品与 `promotion` 字段统一规整为 `sku`、`name`、`current_price`、`promotion_price`、`inventory` 与 `activity`。`code/tools/tool_runtime.py` 的 `execute_product_tool()` 把规整后的实时事实封装为带自然语言 `summary` 与结构化 `facts` 的 `Observation`；未查到商品时返回 `status="error"` 与 `next_action="fallback_answer"`。
+
+#### 商品知识 RAG 检索、引用与双源兜底
+
+`code/knowledge_chunks.json` 聚焦 3 条带关键词与主题标签的知识切片（`product` 降噪蓝牙耳机卖点、`promotion` 2026 618 消费电子会场会员价规则、`after_sale` 质量问题售后边界），且在静态知识中明确约定库存、价格和最终优惠以商品系统或结算页为准。`code/rag/product_knowledge.py` 的 `retrieve_product_knowledge()` 接收用户原话与 Tool 查到的 `sku`：当 `sku == "SKU-AUD-101"` 时自动补充耳机与 618 会员价扩展词（Tool 反哺 RAG），并限定只召回 `{"product", "promotion"}` 主题以隔离售后规则；随后 `build_citations()` 构造 `C1 / C2` 引用，`build_product_answer()` 合成融合实时库存价格与知识标题的确定性兜底话术。
+
+```python
+action = plan_tool_action(request, intent)
+observation = execute_product_tool(action) if action else None
+sku = action.arguments["sku"] if action else None
+hits = retrieve_product_knowledge(request.user_message, sku)
+citations = build_citations(hits)
+```
+
+#### 受控大模型回答与 Agent 编排
+
+`code/models/answer_client.py` 定义 `GroundedAnswerResult` 与 `compose_grounded_answer()`：将已经核验的 `facts`（Tool `Observation`）、`citations`、`risk_level`、`next_action` 与 `fallback_answer` 序列化为 JSON，通过 `langchain_openai.ChatOpenAI` 调用真实聊天模型，并用系统提示词约束“只能根据 JSON 里的受控事实和引用回复，不得编造”。当触发 `skip_model`（如未定位到商品）、设置 `AGENT_COURSE_DISABLE_LLM=1`、缺少有效 `AGENT_OPENAI_API_KEY` 或模型调用异常时，自动回退到 `deterministic_answer` 并记录 `fallback_reason`。
+
+`code/agents/customer_service_agent.py` 的 `Lesson22Agent.chat()` 先做高风险拦截（`risk_level == "high"` 直接返回 `transfer_to_human`、`needs_human_approval=True`）；低风险商品咨询串行跑完商品 Tool、商品 RAG 与 `compose_grounded_answer()`，在 `_session_state()` 中输出 `tool_rag`（含 `answer_sources`、`citation_chunk_ids`、`tool_observation`）与 `model_answer`。`code/main.py`、`code/api/routes.py`、`code/config/settings.py` 与 `code/course_runtime/course_logging.py` 继续负责 FastAPI 入口、路由挂载、项目根目录 `course.env` 配置读取与结构化教学日志。
+
+```text
+POST /chat
+  → classify_intent() → classify_risk()
+      → high（退款/取消/补偿）：直接拦截 → transfer_to_human（tool_calls=[], citations=[]）
+      → low：plan_tool_action()（extract_product_sku）→ execute_product_tool() → Observation
+          → retrieve_product_knowledge(user_message, sku) → build_citations()
+          → build_product_answer()（确定性兜底）→ compose_grounded_answer(facts, citations)
+  → ChatResponse(answer, tool_calls, citations, session_state[tool_rag, model_answer])
+```
+
 ## 本地运行
 
 在项目根目录启动 MySQL 和 Java 电商后端：
@@ -809,14 +855,14 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
 ```
 
-已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，Embedding 默认 `Qwen/Qwen3-Embedding-4B`，模型平台默认使用硅基流动的 OpenAI 兼容接口。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版商品知识采用轻量关键词检索，无需额外配置 Embedding 模型）。
 
-电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`；若修改 `AGENT_SERVICE_AUTH_TOKEN`，Python 的 `AGENT_ECOMMERCE_SERVICE_TOKEN` 需使用相同值。
+电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`（或 `ECOMMERCE_BASE_URL`）。
 
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"21"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"22"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -825,31 +871,26 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在调试后台选择已加载真实订单上下文的用户：
-
-- **高风险写操作拦截**：发送「`SO20260602103000009-a1000009 直接退款，马上给我退钱`」或补偿诉求，应不产生 `tool_calls`，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`、`degraded=true`，且 `session_state.degradation.error_category` 为 `high_risk_write_blocked`。
-- **只读工具查询与模型降级**：用当前用户的真实订单号查询物流或退款进度，正常时 `tool_calls[0].attempts` 为 `1`、`degraded=false`。在消息中加入「模型抽风」触发课程故障注入时，`error_category` 变为 `model_unavailable`、`next_action="fallback_answer"`，且回复在模板话术之后保留工具已核验的 `observation.summary`。若业务接口发生超时，只读工具会自动重试一次（`attempts=2`、`retry_count=1`）后回退到 `timeout` 兜底话术。
-- **澄清、商品与稳定规则**：不带订单号问「我的物流到哪了」仍返回 `clarification`；查商品价格与库存观察商品 `Observation`；询问通用活动规则观察 `citations` 且 `degraded=false`。本版只标记 `needs_human_approval` 和转人工口径，尚未接入售后 Workflow、HITL 审批流、Hooks、MCP、Memory、Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
+- **Tool + RAG 联合商品回答**：发送「`我通勤想买降噪耳机，现在有库存吗，活动怎么算？`」，应同时看到 `tool_calls`（`get_product_inventory` 返回的实时库存、标价、活动价与活动状态）和 `citations`（降噪蓝牙耳机卖点与 2026 618 会员价规则）；`session_state.tool_rag.answer_sources` 为 `["tool", "rag"]`，`session_state.model_answer.used_model` 标明真实模型是否基于双源证据生成了最终客服话术。
+- **高风险售后动作拦截**：发送「`直接退款，马上给我退钱`」或包含赔偿/补偿的诉求，应不调用商品工具且不返回引用（`tool_calls=[]`、`citations=[]`），顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`。
+- **缺商品信息兜底与能力边界**：发送不含明确商品或场景词的提问时，不执行工具并跳过模型调用（`session_state.model_answer.fallback_reason="missing_product_fact"`），返回 `next_action="fallback_answer"` 提示补充商品信息。本版尚未接入售后 Workflow、HITL 审批流、结构化澄清、Hooks、MCP、Memory、Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py
-├── api/                  # HTTP 接口、请求响应、错误分类与降级状态结构
-├── agents/               # Lesson21Agent 编排
-├── config/               # 配置读取
-├── tools/                # 工具契约、风险分级、澄清、运行时上下文与受控重试执行
-├── integrations/         # 电商 HTTP 客户端与接口异常归类
-├── observability/        # ToolResult → Observation 压缩与错误透传
-├── degradation/          # 8 类错误兜底模板与模型故障降级
-├── models/               # 稳定知识聊天模型客户端
-├── embeddings/           # Embedding 客户端
-├── rag/                  # 稳定知识检索、引用和缓存
+├── api/                  # HTTP 接口与 Tool + RAG 请求响应契约
+├── agents/               # Lesson22Agent 编排
+├── config/               # 配置与能力声明读取
+├── tools/                # 商品意图/风险识别、场景 SKU 规划、商品工具执行与占位契约
+├── integrations/         # 电商只读 HTTP 客户端与商品事实规整
+├── rag/                  # 商品知识检索、Citation 构造与双源兜底话术
+├── models/               # 基于 Tool/RAG 证据的真实大模型受控回答层
 ├── agent_capabilities.json
 ├── knowledge_chunks.json
 ├── course_runtime/       # 独立项目保留的共享日志模块
 └── requirements.txt      # 独立项目依赖
 ```
 
-后端业务模块与第 21 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
+后端业务模块与第 22 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。

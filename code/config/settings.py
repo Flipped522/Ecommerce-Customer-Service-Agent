@@ -1,4 +1,4 @@
-"""第 21 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
+"""第 22 课：配置与能力声明读取。课程代码从这里统一读取环境变量和 capabilities 文件。"""
 
 from __future__ import annotations
 
@@ -8,20 +8,13 @@ from pathlib import Path
 from typing import Any
 
 
-BASE_DIR = Path(__file__).resolve().parents[1]
-CAPABILITIES_PATH = BASE_DIR / "agent_capabilities.json"
-KNOWLEDGE_PATH = BASE_DIR / "knowledge_chunks.json"
+CAPABILITIES_PATH = Path(__file__).resolve().parents[1] / "agent_capabilities.json"
+
+KNOWLEDGE_PATH = Path(__file__).resolve().parents[1] / "knowledge_chunks.json"
 
 DEFAULT_COURSE_ENV_PATH = Path(__file__).resolve().parents[2] / "course.env"
 
-PLACEHOLDER_API_KEYS = {"", "你的模型平台 Key", "your-api-key", "YOUR_API_KEY", "sk-your-openai-compatible-key", "your-api-key-here", "replace-me"}
-DEFAULT_EMBEDDING_BASE_URL = "https://api.siliconflow.cn/v1"
-DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
 DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"
-VECTOR_TOP_K = 4
-KEYWORD_TOP_K = 4
-FINAL_TOP_K = 2
-LOW_CONFIDENCE_THRESHOLD = 0.34
 
 def load_agent_capabilities() -> dict[str, Any]:
     """读取当前课程对外声明的能力开关。"""
@@ -40,9 +33,3 @@ def load_course_env() -> Path | None:
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
     return env_path
-
-
-def api_key_is_missing(api_key: str | None) -> bool:
-    """识别空 Key 和课程模板里的占位 Key。"""
-
-    return api_key is None or api_key.strip() in PLACEHOLDER_API_KEYS

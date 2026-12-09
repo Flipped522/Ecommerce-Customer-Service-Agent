@@ -1,4 +1,4 @@
-"""第 21 课：工具执行层。只读业务工具在这里校验当前用户身份并读取真实业务事实。"""
+"""第 22 课：工具执行层。只读业务工具在这里校验当前用户身份并读取真实业务事实。"""
 
 from __future__ import annotations
 
@@ -12,50 +12,20 @@ from tools.planning import *
 from integrations.ecommerce_client import *
 
 
-def read_business_tool(action: ToolAction, request: ChatRequest) -> dict[str, Any]:
-    """执行 read_business_tool 对应的课程逻辑。"""
-    if action.tool_name in {"get_order_logistics", "get_refund_status"}:
-        target_order_no = str(action.arguments["order_id"])
-        order = find_context_order(request, target_order_no)
-        if order is None:
-            order, allowed = order_fact_from_ecommerce(target_order_no, request.runtime_user_id)
-        else:
-            allowed = True
-        if order is None:
-            raise ToolExecutionError("not_found", "没有查到这个订单。")
-        if not allowed:
-            raise ToolExecutionError("forbidden", "订单不属于当前登录用户。")
-        if action.tool_name == "get_refund_status":
-            refund_status = str(order.get("refundStatus") or order.get("refund_status") or order.get("status") or "暂无退款申请")
-            return {"order": order, "refund_status": refund_status}
-        logistics = logistics_fact_from_ecommerce(target_order_no, request.runtime_user_id)
-        return {"order": order, "logistics": logistics}
-
+@observe_tool_execution
+def execute_product_tool(action: ToolAction) -> Observation:
+    """执行 execute_product_tool 对应的课程逻辑。"""
     product = product_fact_from_ecommerce(str(action.arguments["sku"]))
     if product is None:
-        raise ToolExecutionError("not_found", "没有查到这个商品。")
-    return {"product": product}
-
-@observe_tool_execution
-def execute_tool_action(action: ToolAction, request: ChatRequest) -> ToolResult:
-    """执行后端受控的只读工具调用。"""
-    spec = TOOL_SPECS[action.tool_name]
-    attempts = 0
-    last_error: ToolExecutionError | None = None
-    max_attempts = 2 if spec.read_only else 1
-    for _ in range(max_attempts):
-        attempts += 1
-        try:
-            return ToolResult(tool_name=action.tool_name, status="success", raw_payload=read_business_tool(action, request), attempts=attempts)
-        except ToolExecutionError as error:
-            last_error = error
-            if error.category != "timeout" or not spec.read_only:
-                break
-    assert last_error is not None
-    return ToolResult(
+        return Observation(tool_name=action.tool_name, status="error", summary="没有查到这个商品。", facts={}, next_action="fallback_answer")
+    facts = normalize_product_fact(product)
+    price_text = f"{facts['current_price']} 元"
+    if facts.get("promotion_price"):
+        price_text += f"，活动价 {facts['promotion_price']} 元"
+    return Observation(
         tool_name=action.tool_name,
-        status="error",
-        raw_payload={"error": str(last_error)},
-        attempts=attempts,
-        error_category=last_error.category,
+        status="success",
+        summary=f"{facts['name']} 当前库存 {facts['inventory']} 件，标价 {price_text}，活动：{facts['activity']}。",
+        facts=facts,
+        next_action="answer_user",
     )
