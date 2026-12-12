@@ -13,7 +13,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from api.schemas import ModelServiceError
 from config.settings import load_course_env
 
 
@@ -126,24 +125,3 @@ def compose_grounded_answer(
         return GroundedAnswerResult(answer=answer, used_model=True, model_name=_model_name())
     except Exception as exc:
         return GroundedAnswerResult(answer=deterministic_answer, model_name=_model_name(), fallback_reason=exc.__class__.__name__)
-
-
-def compose_model_answer(observation: Any, user_message: str) -> str:
-    """让真实模型基于安全 Observation 组织回答。"""
-    if "模型抽风" in user_message:
-        raise ModelServiceError("模型服务暂时不可用。")
-    deterministic = (
-        f"我通过只读工具查到：{observation.summary}"
-        if getattr(observation, "status", None) == "success"
-        else f"工具没有返回可用事实：{observation.summary}"
-    )
-    result = compose_grounded_answer(
-        user_message=user_message,
-        deterministic_answer=deterministic,
-        facts={"observation": observation},
-        risk_level=getattr(observation, "risk_level", None),
-        next_action=getattr(observation, "next_action", None),
-    )
-    if not result.used_model and result.fallback_reason not in {"test_model_disabled"}:
-        raise ModelServiceError(result.fallback_reason or "model_unavailable")
-    return result.answer

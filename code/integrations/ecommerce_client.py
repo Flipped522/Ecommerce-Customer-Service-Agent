@@ -1,15 +1,13 @@
-"""第 24 课：小哲电商后端只读客户端。业务事实读取集中在集成层。"""
+"""第 25 课：小哲电商后端只读客户端。业务事实读取集中在集成层。"""
 
 from __future__ import annotations
 
 import os
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
-from api.schemas import ToolExecutionError
-from config.settings import DEFAULT_ECOMMERCE_BASE_URL
+from config.settings import DEFAULT_ECOMMERCE_BASE_URL, load_course_env
 from tools.runtime_context import order_user_id
 
 
@@ -19,6 +17,7 @@ def ecommerce_base_url() -> str:
 
 def delegated_service_headers(current_user_id: str | None) -> dict[str, str]:
     """课程 Agent 只用可信 Runtime Context 用户构造服务身份头。"""
+    load_course_env()
     user_id = str(current_user_id or "").strip()
     token = os.getenv(
         "AGENT_ECOMMERCE_SERVICE_TOKEN",
@@ -30,31 +29,18 @@ def delegated_service_headers(current_user_id: str | None) -> dict[str, str]:
 
 def ecommerce_get(
     path: str,
+    params: dict[str, str] | None = None,
     *,
     delegated_user_id: str | None = None,
 ) -> dict[str, Any] | list[Any] | None:
     """调用小哲电商后端只读接口并返回 data。"""
-    base_url = ecommerce_base_url()
-    local_backend = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
-    try:
-        response = httpx.get(
-            f"{base_url}{path}",
-            headers=delegated_service_headers(delegated_user_id),
-            timeout=5,
-            trust_env=not local_backend,
-        )
-        response.raise_for_status()
-    except httpx.TimeoutException as error:
-        raise ToolExecutionError("timeout", "业务接口查询超时。") from error
-    except httpx.HTTPStatusError as error:
-        status_code = error.response.status_code
-        if status_code == 404:
-            raise ToolExecutionError("not_found", "业务接口没有查到对应记录。") from error
-        if status_code == 403:
-            raise ToolExecutionError("forbidden", "当前用户无权查看这条业务记录。") from error
-        raise ToolExecutionError("business_unavailable", "业务接口暂时不可用。") from error
-    except httpx.RequestError as error:
-        raise ToolExecutionError("business_unavailable", "业务接口暂时不可用。") from error
+    response = httpx.get(
+        f"{ecommerce_base_url()}{path}",
+        params=params,
+        headers=delegated_service_headers(delegated_user_id),
+        timeout=5,
+    )
+    response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return None
@@ -62,7 +48,10 @@ def ecommerce_get(
 
 def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
     """优先从运行时上下文或小哲业务后端读取订单事实。"""
-    order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
+    try:
+        order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
+    except Exception:
+        return None, True
     if not isinstance(order, dict):
         return None, True
     owner = order_user_id(order)
@@ -70,7 +59,10 @@ def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tup
 
 def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
     """优先从订单事实和业务后端读取物流状态。"""
-    logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
+    try:
+        logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
+    except Exception:
+        return None
     return logistics if isinstance(logistics, dict) else None
 
 def product_catalog_from_ecommerce() -> list[dict[str, Any]]:
@@ -83,20 +75,21 @@ def product_catalog_from_ecommerce() -> list[dict[str, Any]]:
         return []
     return [product for product in products if isinstance(product, dict)]
 
-def product_fact_from_ecommerce(sku: str) -> dict[str, Any] | None:
-    """按商品标识读取单个商品事实，供库存和活动回答使用。"""
-    for product in product_catalog_from_ecommerce():
-        if str(product.get("code") or "").upper() == sku.upper():
-            return product
-    return None
 
-def normalize_product_fact(product: dict[str, Any]) -> dict[str, Any]:
-    """把业务后端商品字段整理成课程快照稳定使用的事实结构。"""
-    promotion = product.get("promotion") if isinstance(product.get("promotion"), dict) else {}
-    return {
-        "sku": product.get("code") or product.get("sku"),
-        "name": product.get("name"),
-        "inventory": product.get("stock"),
-        "current_price": product.get("price"),
-        "promotion_price": promotion.get("promotionPrice"),
-    }
+def user_coupons_from_ecommerce(
+    current_user_id: str,
+    product_category: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """按可信 Runtime Context 用户查询真实优惠券，并区分空结果和依赖失败。"""
+
+    try:
+        coupons = ecommerce_get(
+            f"/api/users/{current_user_id}/coupons",
+            params={"productCategory": product_category} if product_category else None,
+            delegated_user_id=current_user_id,
+        )
+    except Exception:
+        return [], False
+    if not isinstance(coupons, list):
+        return [], False
+    return [coupon for coupon in coupons if isinstance(coupon, dict)], True

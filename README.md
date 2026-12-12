@@ -1,6 +1,6 @@
 # 电商客服 Agent
 
-当前为第 24 版：将只读电商工具的定义从单个 Agent 内部抽离到本地 MCP 风格目录（`MCPCatalog`），统一暴露 Tool schema、边界 Resource 与 Observation/转人工 Prompt，再由 Tool Use 链路完成意图规划、缺参澄清与实时业务事实查询，继续经过 Hooks 生命周期治理与真实大模型组织回复，并明确 MCP 只提供标准化能力来源而不替代 Tool Use、Hooks 或 HITL 审批。
+当前为第 25 版。TaskPlanner 根据用户意图和风险生成 RoutePlan，选择知识检索、只读业务查询、混合查询或受控售后分流。每轮响应都提供规划依据和执行记录。
 
 ## 版本演进与核心代码
 
@@ -955,6 +955,40 @@ POST /chat
   → ChatResponse(answer, tool_calls, hook_events, hook_completion, mcp_context, session_state[mcp, hooks])
 ```
 
+### 第 25 版 · TaskPlanner 与 RoutePlan
+
+用户问“我通勤想买降噪耳机，现在有库存吗，活动怎么算？”时，客服需要查实时库存、用户优惠券，还要解释活动规则。第 24 版围绕单个工具动作组织请求，第 25 版先生成一份路由计划，再分别收集实时事实和知识依据。
+
+#### 核心代码
+
+**1. 定义计划。** [RoutePlan](code/api/schemas.py#L32) 用 `intents` 描述多个需求，`required_tools` 列出计划调用的工具，`knowledge_domains` 限定知识范围。[PlannerTrace](code/api/schemas.py#L64) 记录候选工具、规则置信度、最终工具列表和公开原因。
+
+**2. 选择规划方式。** [TaskPlanner.plan()](code/planner/task_planner.py#L53) 先生成规则计划并检查风险。[ToolCatalog](code/tools/catalog.py#L55) 按业务领域筛选候选工具。以下节选展示何时调用规划模型。
+
+```python
+if rule_plan.confidence >= 0.85:
+    constrained = self._constrain_required_tools(rule_plan, candidates)
+    return constrained, self._build_trace(rule_plan, constrained, candidates)
+
+model_decision = await self._plan_task_with_candidates(user_message, candidates)
+```
+
+规则置信度低于 0.85 时，[规划客户端](code/models/task_planner_client.py#L85) 尝试请求分类模型。模型计划仍需通过置信度、风险和工具检查。模型无法给出可靠计划时回退到规则，`source` 记为 `rules_fallback`。
+
+**3. 先判断是否需要澄清，再收集证据。** [chat()](code/agents/customer_service_agent.py#L210) 按以下顺序执行，节选省略日志。
+
+```python
+route_plan, trace = await TASK_PLANNER.plan(request.user_message, runtime_context=runtime_context)
+clarification = build_clarification(request, route_plan)
+citations = [] if clarification else build_citations(route_plan)
+tool_calls = [] if clarification else execute_allowed_light_path(request, route_plan)
+deterministic_answer, next_action = build_answer(route_plan, clarification, tool_calls, citations)
+```
+
+查物流缺订单号时，系统先提供订单候选，本轮跳过知识检索和后续工具执行。信息齐全时，[知识检索](code/rag/knowledge.py#L54) 在指定领域内按关键词评分，每个领域最多保留一条命中。[工具执行器](code/agents/customer_service_agent.py#L43) 按计划查询商品、库存、优惠券或物流。[回答模型](code/models/answer_client.py) 根据证据组织回复。规划是否使用模型看 `route_plan.source`，回答是否使用模型看 `session_state.model_answer.used_model`。
+
+**4. 分流高风险售后。** [风险约束](code/planner/task_planner.py#L395) 将带有可识别订单号的退款申请标记为 `requires_workflow=true`。执行器跳过普通工具，返回 `route_to_controlled_workflow`。本版只传递分流信号，实际退款和人工审批留给后续流程。
+
 ## 本地运行
 
 在项目根目录启动 MySQL 和 Java 电商后端：
@@ -973,14 +1007,14 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
 ```
 
-已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（本版聚焦 MCP 风格工具目录、Tool Use 与 Hooks 治理，无需额外配置 Embedding 模型）。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（可通过 AGENT_CLASSIFIER_MODEL 单独指定规划模型，知识检索使用本地关键词评分）。
 
 电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`（或 `ECOMMERCE_BASE_URL`）。
 
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"24"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"lesson-25-task-planner-route-plan"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -989,28 +1023,35 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-- **MCP 目录发现 + Tool Use + Hooks 联合链路**：发送「`请帮我查一下 SO20260602103000009-a1000009 的物流到哪了`」（或查商品库存、退款进度），聊天区仅展示面向用户的业务结论；观察台和 `/chat` 响应中的 `mcp_context` 与 `session_state.mcp` 展示 `tool_source="mcp_catalog"`、`selected_tool="get_order_logistics"`、绑定的 `resource://xiaozhe/tools/logistics-boundary` 与 `prompt://xiaozhe/tool-observation`；「Hook 事件」区块依次出现 `pre_tool_call`（`validate_mcp_tool_arguments`）→ `post_tool_call`（`sanitize_mcp_tool_observation`）→ `on_completion`（`summarize_mcp_tool_governance`）。
-- **缺参澄清与高风险边界拦截**：不带订单号询问物流时触发 `clarification`（`next_action="ask_clarification"`，`selected_tool=null`，`tool_calls=[]`）；发送「`直接退款，马上给我退钱`」或赔偿/补偿诉求时不执行工具，`mcp_context` 绑定 `resource://xiaozhe/high-risk-boundary` 与 `prompt://xiaozhe/handoff-boundary`，顶层返回 `risk_level="high"`、`needs_human_approval=true`、`next_action="transfer_to_human"`，`hook_completion.risk_hit_count` 为 `1`，体现“MCP 提供高风险边界资源，但不替代 HITL 审批”。
-- **异常降级与能力边界**：业务后端不可用（`business_unavailable`）、查询超时（`timeout`）或用户输入包含「`模型抽风`」触发 `ModelServiceError` 时，`hook_events` 出现 `on_error`（`normalize_mcp_tool_error`，`degraded=true`），`hook_completion.degraded_count` 递增并退回保守话术。本版尚未接入售后 Workflow、HITL 审批流、Memory、完整 Trace 或 Eval 平台，相关面板未启用属于课程能力边界。
+在 API 文档中调用 `POST /chat`，使用当前电商演示用户的 ID 填写 `runtime_user_id`，指定 `session_id`，将下表的问题填入 `user_message`。
+
+| 示例问题 | 预期路径 | 如何核对 |
+| --- | --- | --- |
+| 我通勤想买降噪耳机，现在有库存吗，活动怎么算？ | 工具与知识检索 | `route_plan.needs_rag` 和 `route_plan.needs_business_tools` 均为真。对照 `route_plan.required_tools`、`tool_calls` 和 `citations`，核实库存、用户券和活动规则各自的来源。 |
+| 帮我查一下物流 | 缺少订单号，先追问 | `next_action` 为 `ask_clarification`，检查 `clarification` 中的候选订单。 |
+| 帮我申请退款 | 售后政策查询 | 这句话缺少订单号，规则返回 `after_sale_policy`，`requires_workflow` 为假。 |
+| 帮我给订单 SO12345678 申请退款 | 高风险分流 | `route_plan.requires_workflow` 为真，`tool_calls` 为空。 |
+
+定位问题时先看 `planner_trace.public_reason`，再看每条工具记录的 `observation.status` 和 `facts`。优惠券服务不可用时状态为 `skipped`，只有查询成功且券列表为空时才能判断当前没有可用券。
 
 ## 代码结构
 
 ```text
 code/
-├── main.py
-├── api/                  # HTTP 接口与 MCP / Hooks / Tool / 澄清 / 降级请求响应契约
-├── agents/               # Lesson24Agent 编排（串联 MCP 目录、Tool Use、Hooks、压缩与降级）
-├── config/               # 配置与能力声明读取
-├── mcp_catalog/          # MCPCatalog 本地 MCP 风格目录（Tool / Resource / Prompt 与绑定摘要）
-├── hooks/                # HookManager 生命周期治理层（MCP 工具参数校验、结果净化、错误归一与完成摘要）
-├── tools/                # ToolSpec 契约导出、意图与风险规划、缺参澄清、运行时上下文与工具执行
-├── integrations/         # 电商只读 HTTP 客户端、委派身份头与异常分类（含 business_unavailable）
-├── observability/        # Observation 安全摘要压缩与省略字段记录
-├── degradation/          # 超时、模型不可用与高风险 MCP 边界降级模板
-├── models/               # 基于安全 Observation 的真实大模型回答层与异常抛出
-├── agent_capabilities.json
-├── course_runtime/       # 独立项目保留的共享日志模块
-└── requirements.txt      # 独立项目依赖
+├── main.py                    # FastAPI 入口
+├── api/                       # HTTP 路由、请求响应与规划数据模型
+├── agents/                    # 规划、澄清、执行和回答编排
+├── config/                    # 模型与电商服务配置
+├── planner/                   # TaskPlanner、风险约束和规划记录
+├── tools/                     # 候选工具目录、商品匹配、运行时上下文
+├── rag/                       # 按知识领域检索和构造引用
+├── knowledge_chunks.json      # 本地知识片段
+├── integrations/              # 电商只读接口与用户身份传递
+├── models/                    # 规划模型客户端与回答模型
+├── observability/             # 物流轨迹摘要
+├── agent_capabilities.json    # 当前版本的能力声明
+├── course_runtime/            # 独立运行所需的共享日志模块
+└── requirements.txt           # Python 依赖
 ```
 
-后端业务模块与第 24 课目录一致；`course_runtime/` 和 `requirements.txt` 保留在 `code/`，使独立项目可以安装和运行。项目根目录的 `ecommerce-backend/` 与 `docker-compose.infra.yml` 继续提供业务服务。本项目仅维护这一份项目 README，不添加逐课 README。
+项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。MCP 目录和 Hooks 事件的示例见上方第 24 版记录。

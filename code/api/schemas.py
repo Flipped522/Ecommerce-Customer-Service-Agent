@@ -1,4 +1,4 @@
-"""第 24 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
+"""第 25 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
 
 from __future__ import annotations
 
@@ -9,17 +9,13 @@ from pydantic import BaseModel, Field
 
 ReasoningView = Literal["default", "off", "summary", "teaching"]
 
-Intent = Literal["general_chat", "product_consult", "order_query", "refund_status_query", "refund_request", "unknown"]
-
-ToolStatus = Literal["success", "error", "skipped"]
-
-NextAction = Literal["answer_user", "ask_clarification", "fallback_answer", "transfer_to_human"]
-
 RiskLevel = Literal["low", "medium", "high"]
 
-ErrorCategory = Literal["none", "timeout", "not_found", "forbidden", "business_unavailable", "model_unavailable", "high_risk_write_blocked"]
+RouteSource = Literal["rules", "classifier", "rules_fallback"]
 
-HookType = Literal["pre_tool_call", "post_tool_call", "on_error", "on_completion"]
+ToolStatus = Literal["success", "skipped"]
+
+NextAction = Literal["answer_user", "ask_clarification", "route_to_controlled_workflow"]
 
 class ChatRequest(BaseModel):
     """ChatRequest 承载本课逐步长出的 Agent 模块能力。"""
@@ -33,57 +29,45 @@ class ChatRequest(BaseModel):
     debug: bool = True
     runtime_context: dict[str, Any] | None = None
 
-class ToolSpec(BaseModel):
-    """ToolSpec 承载本课逐步长出的 Agent 模块能力。"""
+class RoutePlan(BaseModel):
+    """执行器前的结构化路由信号。
+
+    课程重点：RoutePlan 不是模型生成的长计划，而是可校验的入口决策。
+    它告诉后续链路要不要 RAG、要不要工具、允许哪些工具、风险有多高，
+    以及是否应该交给后续受控售后路径。
+    """
+
+    intent: str
+    needs_rag: bool
+    needs_business_tools: bool
+    rag_query: str
+    confidence: float
+    source: RouteSource
+    intents: list[str] = Field(default_factory=list)
+    entity_refs: list[str] = Field(default_factory=list)
+    required_context: list[str] = Field(default_factory=list)
+    required_tools: list[str] = Field(default_factory=list)
+    knowledge_domains: list[str] = Field(default_factory=list)
+    has_realtime_fact: bool = False
+    risk_level: RiskLevel = "low"
+    requires_workflow: bool = False
+    fallback_policy: str = "default"
+
+class ToolCandidate(BaseModel):
+    """ToolCandidate 承载本课逐步长出的 Agent 模块能力。"""
     name: str
-    description: str
-    required: list[str]
-    parameters_schema: dict[str, str]
-    read_only: bool
+    domain: str
+    allowed_in_light_path: bool
     risk_level: RiskLevel
+    reason: str
 
-class MCPToolDefinition(BaseModel):
-    """MCPToolDefinition 承载本课逐步长出的 Agent 模块能力。"""
-    name: str
-    description: str
-    required: list[str]
-    parameters_schema: dict[str, str]
-    read_only: bool
-    risk_level: RiskLevel
-    resource_uris: list[str] = Field(default_factory=list)
-    prompt_ids: list[str] = Field(default_factory=list)
-
-    def to_tool_spec(self) -> ToolSpec:
-        """把 MCP-style 工具定义转换成课程内部统一使用的 ToolSpec。"""
-        return ToolSpec(
-            name=self.name,
-            description=self.description,
-            required=self.required,
-            parameters_schema=self.parameters_schema,
-            read_only=self.read_only,
-            risk_level=self.risk_level,
-        )
-
-class MCPResource(BaseModel):
-    """MCPResource 承载本课逐步长出的 Agent 模块能力。"""
-    uri: str
-    title: str
-    content: str
-
-class MCPPrompt(BaseModel):
-    """MCPPrompt 承载本课逐步长出的 Agent 模块能力。"""
-    prompt_id: str
-    title: str
-    content: str
-
-class MCPBindingSummary(BaseModel):
-    """MCPBindingSummary 承载本课逐步长出的 Agent 模块能力。"""
-    tool_source: str
-    selected_tool: str | None
-    available_tools: list[str]
-    resources: list[str]
-    prompts: list[str]
-    boundary: str
+class PlannerTrace(BaseModel):
+    """PlannerTrace 承载本课逐步长出的 Agent 模块能力。"""
+    source: RouteSource
+    rule_confidence: float
+    candidate_tools: list[ToolCandidate]
+    constrained_required_tools: list[str]
+    public_reason: str
 
 class ToolAction(BaseModel):
     """ToolAction 承载本课逐步长出的 Agent 模块能力。"""
@@ -91,29 +75,18 @@ class ToolAction(BaseModel):
     arguments: dict[str, Any]
     reason: str
 
-class ToolResult(BaseModel):
-    """ToolResult 承载本课逐步长出的 Agent 模块能力。"""
-    tool_name: str
-    status: ToolStatus
-    raw_payload: dict[str, Any]
-    attempts: int = 1
-    error_category: ErrorCategory = "none"
-
 class Observation(BaseModel):
     """Observation 承载本课逐步长出的 Agent 模块能力。"""
     tool_name: str
     status: ToolStatus
     summary: str
     facts: dict[str, Any] = Field(default_factory=dict)
-    omitted_fields: list[str] = Field(default_factory=list)
     next_action: NextAction
-    error_category: ErrorCategory = "none"
 
 class ToolCallRecord(BaseModel):
     """ToolCallRecord 承载本课逐步长出的 Agent 模块能力。"""
     action: ToolAction
     observation: Observation
-    attempts: int
 
 class ClarificationCandidate(BaseModel):
     """ClarificationCandidate 承载本课逐步长出的 Agent 模块能力。"""
@@ -136,59 +109,17 @@ class Citation(BaseModel):
     score: float
     snippet: str
 
-class DegradationState(BaseModel):
-    """DegradationState 承载本课逐步长出的 Agent 模块能力。"""
-    degraded: bool
-    error_category: ErrorCategory
-    retry_count: int = 0
-    fallback_message: str | None = None
-
-class HookEvent(BaseModel):
-    """HookEvent 承载本课逐步长出的 Agent 模块能力。"""
-    hook_type: HookType
-    target_name: str
-    action: str
-    result: str
-    reason: str
-    safe_summary: dict[str, Any]
-    redacted: bool = False
-    degraded: bool = False
-
-class HookCompletion(BaseModel):
-    """HookCompletion 承载本课逐步长出的 Agent 模块能力。"""
-    hook_count: int
-    tool_count: int
-    touched_tools: list[str]
-    redacted_count: int
-    degraded_count: int
-    risk_hit_count: int
-    safe_summary: dict[str, Any]
-
 class ChatResponse(BaseModel):
     """ChatResponse 承载本课逐步长出的 Agent 模块能力。"""
     session_id: str
     answer: str
-    intent: Intent
+    route_plan: RoutePlan
+    planner_trace: PlannerTrace
     citations: list[Citation]
     tool_calls: list[ToolCallRecord]
-    hook_events: list[HookEvent]
-    hook_completion: HookCompletion
-    mcp_context: MCPBindingSummary
     clarification: ClarificationRequest | None = None
     next_action: NextAction
     risk_level: RiskLevel
     needs_human_approval: bool
-    degraded: bool
     reasoning_summary: list[str]
     session_state: dict[str, Any]
-
-class ToolExecutionError(Exception):
-    """ToolExecutionError 承载本课逐步长出的 Agent 模块能力。"""
-    def __init__(self, category: ErrorCategory, message: str) -> None:
-        """初始化课程对象需要的协作模块，让 main.py 保持薄入口。"""
-        super().__init__(message)
-        self.category = category
-
-class ModelServiceError(Exception):
-    """ModelServiceError 承载本课逐步长出的 Agent 模块能力。"""
-    pass

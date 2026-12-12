@@ -1,4 +1,4 @@
-"""第 24 课：FastAPI 路由层。HTTP 边界只负责转发，不承载 Agent 决策。"""
+"""第 25 课：FastAPI 路由层。HTTP 边界只负责转发，不承载 Agent 决策。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def create_router(chat_handler: Callable[[ChatRequest], Any]) -> APIRouter:
     def health() -> dict[str, str]:
         """返回当前课程健康状态。"""
 
-        return {"status": "ok", "lesson": '24'}
+        return {"status": "ok", "lesson": 'lesson-25-task-planner-route-plan'}
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, Any]:
