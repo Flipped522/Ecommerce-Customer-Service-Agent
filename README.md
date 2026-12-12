@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 27 版 · LangGraph 售后工作流**。Agent 按固定顺序核对订单、物流和政策，再判断退款或退货资格。信息不足时流程提前结束。所有路径都在提交前停止，不创建申请、不审批、不执行退款。
+当前为**第 28 版 · 未发货退款工作流**。Agent 提取订单号，核对订单、物流和政策，判断能否准备退款申请。已发货订单会得到原因说明。所有路径均在提交前停止，不创建申请、不审批、不执行退款。
 
-[第 27 版核心代码](#v27) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 28 版核心代码](#v28) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1023,7 +1023,7 @@ if action_type == "refund":
 
 ### 第 27 版 · LangGraph 售后工作流
 
-第 26 版用业务规则判断申请资格。第 27 版保留这些规则，把执行顺序和提前结束的条件写进 [StateGraph](code/workflows/after_sale_workflow.py#L75)。同一张图可以走出三条路径。
+第 26 版用业务规则判断申请资格。第 27 版保留这些规则，把执行顺序和提前结束的条件写进 [StateGraph](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L75)。同一张图可以走出三条路径。
 
 | 请求情况 | 实际执行的节点 |
 | --- | --- |
@@ -1033,9 +1033,9 @@ if action_type == "refund":
 
 #### 核心代码
 
-**1. 每轮请求创建独立状态。** [Lesson27Agent.chat()](code/agents/customer_service_agent.py#L29) 调用 [AfterSaleWorkflow.run()](code/workflows/after_sale_workflow.py#L48)。工作流将用户、订单号和售后动作写入 [AfterSaleWorkflowState](code/workflows/after_sale_workflow.py#L17)，把节点历史初始化为空列表，再通过 `self.graph.invoke(initial_state)` 执行已编译的图。
+**1. 每轮请求创建独立状态。** [Lesson27Agent.chat()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/agents/customer_service_agent.py#L29) 调用 [AfterSaleWorkflow.run()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L48)。工作流将用户、订单号和售后动作写入 [AfterSaleWorkflowState](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L17)，把节点历史初始化为空列表，再通过 `self.graph.invoke(initial_state)` 执行已编译的图。
 
-**2. 条件边决定能否继续查物流。** [构图代码](code/workflows/after_sale_workflow.py#L90) 把订单查询结果交给 [路由函数](code/workflows/after_sale_workflow.py#L197)。下面的字典将函数返回值映射到目标节点。
+**2. 条件边决定能否继续查物流。** [构图代码](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L90) 把订单查询结果交给 [路由函数](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L197)。下面的字典将函数返回值映射到目标节点。
 
 ```python
 graph.add_conditional_edges(
@@ -1045,9 +1045,9 @@ graph.add_conditional_edges(
 )
 ```
 
-当 `state.get("order") is None` 时，路由函数返回 `stop_before_submission`。这条边直接通向结束节点前的最后一步。路由函数本身不写入节点历史。订单有效时，流程继续查物流、[选取本地政策并判断资格](code/policies/after_sale_policy.py#L28)。
+当 `state.get("order") is None` 时，路由函数返回 `stop_before_submission`。这条边直接通向结束节点前的最后一步。路由函数本身不写入节点历史。订单有效时，流程继续查物流、[选取本地政策并判断资格](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/policies/after_sale_policy.py#L28)。
 
-**3. 节点完成后更新共享状态。** [_complete()](code/workflows/after_sale_workflow.py#L204) 返回本步业务数据和执行记录。LangGraph 保留其他状态字段，下一步可以继续使用已查到的订单。
+**3. 节点完成后更新共享状态。** [_complete()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/workflows/after_sale_workflow.py#L204) 返回本步业务数据和执行记录。LangGraph 保留其他状态字段，下一步可以继续使用已查到的订单。
 
 ```python
 return {
@@ -1057,7 +1057,48 @@ return {
 }
 ```
 
-**4. 分开看执行路径和业务结论。** [工作流摘要](code/agents/customer_service_agent.py#L56) 将执行路径公开为 [WorkflowSummary](code/api/schemas.py#L71)。`workflow.status=completed` 表示已完成判断，即使订单不符合条件也会出现这个值。申请资格看 `after_sale_assessment.eligibility_status`。本版没有人工审批、断点恢复或 `/chat/resume` 接口。
+**4. 分开看执行路径和业务结论。** [工作流摘要](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/agents/customer_service_agent.py#L56) 将执行路径公开为 [WorkflowSummary](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/59788ff06b24ffddd948710557418138a34a529a/code/api/schemas.py#L71)。`workflow.status=completed` 表示已完成判断，即使订单不符合条件也会出现这个值。申请资格看 `after_sale_assessment.eligibility_status`。本版没有人工审批、断点恢复或 `/chat/resume` 接口。
+
+<a id="v28"></a>
+
+### 第 28 版 · 未发货退款工作流
+
+第 27 版把售后处理拆成六个固定节点。第 28 版沿用这张图，收紧了查单条件，并让资格结果决定下一步。以“订单SO20260601090000008-a1000008还没发货，能退款吗？”为例，沿下面四处代码可以追踪一次判断。
+
+#### 核心代码
+
+**1. 从中文消息中提取完整订单号。** [extract_order_id()](code/tools/planning.py#L14) 要求订单号以 `SO` 开头，后接至少 12 位数字、一个连字符和字母数字后缀。两侧的字符限制允许紧邻中文，也避免把 `SKU-AUD-101` 或订单号尾段当成订单号。
+
+```python
+match = re.search(r"(?<![A-Za-z0-9_-])SO\d{12,}-[A-Za-z0-9]+(?![A-Za-z0-9_-])", user_message)
+return match.group(0) if match else None
+```
+
+**2. 只有带订单号的退款请求才查单。** [意图分类节点](code/workflows/after_sale_workflow.py#L101) 将退款映射为 `unshipped_refund`。此时只选定了待核实的业务类型，订单是否已发货还要查证。[条件路由](code/workflows/after_sale_workflow.py#L194) 让缺少单号、签收后退货等请求直接进入停止节点。
+
+```python
+if state.get("order_id") and state.get("workflow_type") == "unshipped_refund":
+    return "load_order"
+return "stop_before_submission"
+```
+
+**3. 统一履约状态，再核对付款情况。** [fulfillment_status()](code/tools/runtime_context.py#L37) 兼容不同来源的状态名。示例订单的 `PAID_PENDING_SHIPMENT` 会转成 `PENDING_SHIPMENT`，让[工具记录](code/tools/tool_runtime.py#L62)和[资格判断](code/policies/after_sale_policy.py#L62)使用同一取值。
+
+```python
+if value.upper() in {"PAID_PENDING_SHIPMENT", "PENDING_PAYMENT_CONFIRMATION", "UNSHIPPED", "NOT_SHIPPED"}:
+    return "PENDING_SHIPMENT"
+return value
+```
+
+履约状态只描述发货进度。支付状态仍须为 `PAID`，从订单推导的物流状态须为 `NOT_SHIPPED`。独立的物流查询结果保存在 `tool_calls` 中，资格函数没有用它做二次校验。退款政策引用来自[本地政策字典](code/policies/after_sale_policy.py#L11)。
+
+**4. 将资格转成下一步建议。** [停止节点](code/workflows/after_sale_workflow.py#L156) 在提交前生成说明，并将以下结果写入 [workflow.pending_action](code/agents/customer_service_agent.py#L56)。
+
+```python
+pending_action = "prepare_refund_application" if assessment.eligibility_status == "eligible_for_application" else "explain_boundary"
+```
+
+第 27 版统一返回 `explain_boundary`。现在只有满足条件的订单才返回 `prepare_refund_application`，表示可以准备申请。工作流到此结束，不创建申请或审批单，也不执行退款。[能力清单](code/agent_capabilities.json#L35) 标明未发货退款已启用，签收后退货、人工审批和恢复仍未开放。
 
 ## 本地运行
 
@@ -1084,7 +1125,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"27"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"28"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1093,43 +1134,44 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 API 文档中打开 `POST /chat`，以演示用户的已发货订单为例提交以下请求。若本地订单不同，请换成当前用户对应状态的订单号。
+在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 提交以下请求。示例使用张三（`U1001`）的演示订单。若本地订单状态已变，请换成该用户对应状态的订单号。
 
 ```json
 {
-  "session_id": "refund-demo-27",
+  "session_id": "refund-demo-28",
   "runtime_user_id": "U1001",
-  "user_message": "SO20260602103000009-a1000009 直接给我退，马上退款"
+  "user_message": "订单SO20260601090000008-a1000008还没发货，能退款吗？"
 }
 ```
 
-先看 `workflow.node_history`，再看 `tool_calls[].observation.facts`。该订单已支付（`PAID`），但已发货（`SHIPPED`）、运输中（`IN_TRANSIT`），所以不符合未发货退款条件。再对照 `citations` 和 `after_sale_assessment.reasons` 查看政策与具体原因。
+先看 `workflow.node_history`，再核对 `tool_calls[].observation.facts` 中的支付、履约和物流状态。对照 `citations` 中的 `POLICY-REFUND-UNSHIPPED` 和 `after_sale_assessment.reasons`，可以看出哪条规则决定了结果。
 
-| 场景 | `after_sale_assessment.eligibility_status` | `next_action` |
-| --- | --- | --- |
-| 只说“帮我退款”，没有订单号 | `needs_clarification` | `ask_clarification` |
-| 查不到订单或电商接口返回的订单归属不符 | `needs_clarification` | `ask_clarification` |
-| 已发货，要求按未发货规则退款 | `not_eligible` | `transfer_to_human` |
-| 已支付、待发货，申请退款 | `eligible_for_application` | `transfer_to_human` |
+| 同一用户的请求 | `after_sale_assessment.eligibility_status` | `workflow.pending_action` | 顶层 `next_action` |
+| --- | --- | --- | --- |
+| 上述已支付、待发货订单 | `eligible_for_application` | `prepare_refund_application` | `transfer_to_human` |
+| SO20260602103000009-a1000009 已发货，能退款吗？ | `not_eligible` | `explain_boundary` | `transfer_to_human` |
+| 帮我退款（未提供订单号） | `needs_clarification` | `explain_boundary` | `ask_clarification` |
+| SO20260601090000008-a1000008 我要退货 | `needs_clarification` | `explain_boundary` | `ask_clarification` |
+| 未查到订单或电商接口返回的订单归属不符 | `needs_clarification` | `explain_boundary` | `ask_clarification` |
 
-提前结束时 `workflow.status` 为 `blocked`。看到 `load_order` 后直接进入 `stop_before_submission`，可检查订单工具返回的 `found` 和 `owner_matched`。此时未执行资格判断，[停止节点](code/workflows/after_sale_workflow.py#L158) 会补充一份 `needs_clarification` 评估。
+前两行都会显示 `workflow.status=completed`，表示资格判断已完成。后面三行显示 `blocked`。若在 `load_order` 后直接停止，检查订单工具的 `found` 和 `owner_matched`。未进入资格节点时，[停止节点](code/workflows/after_sale_workflow.py#L158) 会补充 `needs_clarification` 评估。
 
-`eligible_for_application` 只代表可以发起申请。`needs_human_approval=true` 表示需要审批，`transfer_to_human` 表示建议转人工。查看 `after_sale_assessment.blocked_write_actions` 和 `session_state.after_sale.write_actions_blocked` 可以确认本版的写操作限制。
+`workflow.pending_action` 描述业务上的下一步，顶层 [next_action](code/agents/customer_service_agent.py#L41) 描述客服应如何跟进。`transfer_to_human` 仅建议转人工，`needs_human_approval=true` 仅标记审批要求。可从 `after_sale_assessment.blocked_write_actions` 和 `session_state.after_sale.write_actions_blocked` 查看写操作限制。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson27Agent 编排与响应组装
+├── agents/                    # Lesson28Agent 编排与响应组装
 ├── api/                       # HTTP 路由、请求响应、HighRiskAssessment 与 WorkflowSummary
 ├── config/                    # 环境变量、能力清单与电商地址
 ├── integrations/              # 电商订单和物流只读客户端
 ├── models/                    # 根据评估结果生成回复
-├── policies/                  # 售后政策与退款、退货资格判断
-├── tools/                     # 意图识别、订单上下文、工具执行与记录
-├── workflows/                 # StateGraph、条件路由与节点历史
-├── agent_capabilities.json    # 第 27 版能力声明
+├── policies/                  # 售后政策与资格判断，当前工作流仅使用退款分支
+├── tools/                     # 订单号提取、履约状态统一与工具记录
+├── workflows/                 # 未发货退款 StateGraph、条件路由与提交前停止
+├── agent_capabilities.json    # 第 28 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```

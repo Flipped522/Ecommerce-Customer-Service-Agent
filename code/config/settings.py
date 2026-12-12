@@ -1,4 +1,4 @@
-"""第 27 课：课程配置和 capabilities 读取。运行路径从这里统一管理。"""
+"""第 28 课：课程配置和 capabilities 读取。运行路径从这里统一管理。"""
 
 from __future__ import annotations
 

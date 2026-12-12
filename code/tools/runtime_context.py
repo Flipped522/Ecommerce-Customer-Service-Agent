@@ -1,4 +1,4 @@
-"""第 27 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
+"""第 28 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
 
 from __future__ import annotations
 
@@ -36,7 +36,10 @@ def payment_status(order: dict[str, Any]) -> str:
 
 def fulfillment_status(order: dict[str, Any]) -> str:
     """提取履约状态。"""
-    return str(order.get("fulfillmentStatus") or order.get("fulfillment_status") or order_status(order)).strip()
+    value = str(order.get("fulfillmentStatus") or order.get("fulfillment_status") or order_status(order)).strip()
+    if value.upper() in {"PAID_PENDING_SHIPMENT", "PENDING_PAYMENT_CONFIRMATION", "UNSHIPPED", "NOT_SHIPPED"}:
+        return "PENDING_SHIPMENT"
+    return value
 
 def signed_date(order: dict[str, Any]) -> str | None:
     """提取签收日期。"""

@@ -1,4 +1,4 @@
-"""第 27 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
+"""第 28 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
 
 from __future__ import annotations
 
@@ -63,10 +63,10 @@ def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | No
         "get_order_detail",
         {"order_id": order_id},
         "退款资格先看订单状态和支付状态。",
-        f"{order_id} 订单状态 {order_status(order)}，支付状态 {payment_status(order)}。",
+        f"{order_id} 履约状态 {fulfillment_status(order)}，支付状态 {payment_status(order)}。",
         {
             "order_id": order_id,
-            "order_status": order_status(order),
+            "order_status": fulfillment_status(order),
             "payment_status": payment_status(order),
             "fulfillment_status": fulfillment_status(order),
             "owner_matched": True,

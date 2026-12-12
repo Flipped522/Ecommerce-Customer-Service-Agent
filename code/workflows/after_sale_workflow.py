@@ -1,4 +1,4 @@
-"""第 27 课：售后工作流层。LangGraph 风格节点顺序在这里固定。"""
+"""第 28 课：售后工作流层。LangGraph 风格节点顺序在这里固定。"""
 
 from __future__ import annotations
 
@@ -35,10 +35,10 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     answer: str
 
 class AfterSaleWorkflow:
-    """第 27 课的显式售后 StateGraph。
+    """第 28 课的未发货退款 StateGraph。
 
-    课程重点：这一版先把复杂售后关进固定节点顺序。它只产出流程状态和边界说明，
-    不提交申请、不暂停审批，也不返回恢复令牌。
+    课程重点：这一版只把未发货退款路径跑细。签收后退货、HITL 审批和恢复
+    都还没有开放，避免把后面课程的能力提前塞进来。
     """
 
     def __init__(self) -> None:
@@ -50,7 +50,7 @@ class AfterSaleWorkflow:
         order_id = extract_order_id(request.user_message)
         intent = classify_intent(request.user_message)
         action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        workflow_id = "wf-lesson27-{0}-{1}".format(request.session_id, order_id or "missing")
+        workflow_id = "wf-lesson28-{0}-{1}".format(request.session_id, order_id or "missing")
         initial_state: AfterSaleWorkflowState = {
             "session_id": request.session_id,
             "runtime_user_id": request.runtime_user_id,
@@ -103,8 +103,6 @@ class AfterSaleWorkflow:
         workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
         if state["action_type"] == "refund":
             workflow_type = "unshipped_refund"
-        elif state["action_type"] == "return":
-            workflow_type = "received_return"
         else:
             workflow_type = "unknown"
         return self._complete(state, "classify_after_sale_intent", {"workflow_type": workflow_type})
@@ -167,21 +165,27 @@ class AfterSaleWorkflow:
                 needs_human_approval=True,
                 evidence_checklist=[],
                 policy_basis=[],
-                reasons=["缺少订单号或售后类型，流程停在澄清边界。"],
+                reasons=["本课只开放未发货退款路径；缺少订单号或遇到签收后退货时，流程停在边界说明。"],
                 blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
             )
         status: Literal["completed", "blocked"] = "blocked" if assessment.eligibility_status in {"blocked", "needs_clarification"} else "completed"
-        answer = (
-            "售后流程已经按固定节点完成资格判断。"
-            "这一课只证明高风险动作必须进入显式工作流，不提交申请、不审批，也不恢复。"
-        )
+        if state.get("workflow_type") != "unshipped_refund":
+            answer = "这一课只处理未发货退款。签收后退货需要看签收时间、商品和原因，会在下一课进入单独流程。"
+        elif assessment.eligibility_status == "eligible_for_application":
+            answer = (
+                "订单 {0} 已支付、未出库、未发货，符合发起未发货退款申请的基础条件。"
+                "但这还不是退款成功，也没有提交审批；当前只停在可准备申请的边界。"
+            ).format(state.get("order_id"))
+        else:
+            answer = "订单 {0} 不满足未发货退款条件：{1}".format(state.get("order_id"), assessment.reasons[0])
+        pending_action = "prepare_refund_application" if assessment.eligibility_status == "eligible_for_application" else "explain_boundary"
         return self._complete(
             state,
             "stop_before_submission",
             {
                 "assessment": assessment,
                 "status": status,
-                "pending_action": "explain_boundary",
+                "pending_action": pending_action,
                 "answer": state.get("answer") or answer,
             },
         )
@@ -189,7 +193,7 @@ class AfterSaleWorkflow:
     @staticmethod
     def _route_after_classify(state: AfterSaleWorkflowState) -> str:
         """根据分类结果决定继续查订单还是停在澄清边界。"""
-        if state.get("order_id") and state.get("workflow_type") != "unknown":
+        if state.get("order_id") and state.get("workflow_type") == "unshipped_refund":
             return "load_order"
         return "stop_before_submission"
 
@@ -203,7 +207,7 @@ class AfterSaleWorkflow:
     @staticmethod
     def _complete(state: AfterSaleWorkflowState, node: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
         """统一追加节点历史和当前节点，保证 workflow 状态可追踪。"""
-        log_course_event("WORKFLOW_NODE", "LangGraph 节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"))
+        log_course_event("WORKFLOW_NODE", "未发货退款节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"))
         return {
             **(updates or {}),
             "current_node": node,

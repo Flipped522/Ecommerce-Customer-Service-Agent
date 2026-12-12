@@ -1,4 +1,4 @@
-"""第 27 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
+"""第 28 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from policies.after_sale_policy import *
 from workflows.after_sale_workflow import WORKFLOW, AfterSaleWorkflowState
 
 
-class Lesson27Agent:
-    """第 27 课：用 LangGraph 把售后流程节点画死。"""
+class Lesson28Agent:
+    """第 28 课：未发货退款先查订单，再查规则，只产出申请资格。"""
 
     def __init__(self) -> None:
         """初始化课程对象需要的协作模块，让 main.py 保持薄入口。"""
@@ -32,9 +32,9 @@ class Lesson27Agent:
         self._message_count_by_session[request.session_id] = self._message_count_by_session.get(request.session_id, 0) + 1
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "已识别是否进入售后工作流", teaching=True, intent=intent)
+        log_course_event("INTENT_CLASSIFIED", "已识别未发货退款意图", teaching=True, intent=intent)
         workflow_state = WORKFLOW.run(request)
-        log_course_event("WORKFLOW_COMPLETED", "LangGraph 售后流程已到达本课停止边界", teaching=True, current_node=workflow_state["current_node"], node_count=len(workflow_state["node_history"]))
+        log_course_event("WORKFLOW_COMPLETED", "未发货退款流程已停在提交前边界", teaching=True, current_node=workflow_state["current_node"], eligibility=workflow_state["assessment"].eligibility_status)
         assessment = workflow_state["assessment"]
         assert assessment is not None
         workflow = self._workflow_summary(workflow_state)
@@ -63,7 +63,7 @@ class Lesson27Agent:
             pending_action=state["pending_action"],
             node_history=state["node_history"],
             used_langgraph=True,
-            boundary="StateGraph 固定售后节点顺序；本课不提交申请、不审批、不返回 resume_token。",
+            boundary="未发货退款工作流只判断是否可准备申请；本课不提交申请、不审批、不返回 resume_token。",
         )
 
     def _response(
@@ -92,7 +92,7 @@ class Lesson27Agent:
         answer = model_result.answer
 
         session_state = {
-            "agent_version": "lesson-27-langgraph-workflow",
+            "agent_version": "lesson-28-unshipped-refund-workflow",
             "message_count": message_count,
             "model_answer": model_result.model_dump(),
             "runtime_context": {
@@ -107,7 +107,7 @@ class Lesson27Agent:
                 "write_actions_blocked": True,
             },
             "workflow": workflow.model_dump(),
-            "next_gap": "售后流程已经被 StateGraph 固定，但未发货退款和签收后退货还没有拆成各自更细的业务流程。",
+            "next_gap": "未发货退款流程已经能判断能不能发起申请；签收后退货还要看时间、商品和原因，下一课再展开。",
         }
         return ChatResponse(
             session_id=request.session_id,
@@ -121,8 +121,8 @@ class Lesson27Agent:
             risk_level="high" if intent in {"refund_request", "return_request"} else "low",
             needs_human_approval=True if intent in {"refund_request", "return_request"} else False,
             reasoning_summary=[
-                "高风险售后进入 LangGraph StateGraph，而不是交给自由 Agent 决定节点顺序。",
-                "固定节点依次完成售后类型识别、订单校验、物流读取、政策检索和资格判断。",
+                "未发货退款进入 LangGraph StateGraph，而不是交给自由 Agent 自己拼步骤。",
+                "固定节点依次完成订单校验、物流读取、未发货退款政策检索和资格判断。",
                 "本课还没有 HITL、/chat/resume、Checkpoint 或幂等提交。",
             ],
             session_state=session_state,
