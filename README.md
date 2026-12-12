@@ -1,6 +1,8 @@
 # 电商客服 Agent
 
-当前为第 25 版。TaskPlanner 根据用户意图和风险生成 RoutePlan，选择知识检索、只读业务查询、混合查询或受控售后分流。每轮响应都提供规划依据和执行记录。
+当前为**第 26 版 · 高风险动作边界**。用户提出退款或退货时，Agent 查询订单与物流，引用售后政策并解释申请资格。即使条件满足，也不会创建申请、批准退款、取消订单或发放补偿。
+
+[第 26 版核心代码](#v26) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -961,9 +963,9 @@ POST /chat
 
 #### 核心代码
 
-**1. 定义计划。** [RoutePlan](code/api/schemas.py#L32) 用 `intents` 描述多个需求，`required_tools` 列出计划调用的工具，`knowledge_domains` 限定知识范围。[PlannerTrace](code/api/schemas.py#L64) 记录候选工具、规则置信度、最终工具列表和公开原因。
+**1. 定义计划。** [RoutePlan](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/api/schemas.py#L32) 用 `intents` 描述多个需求，`required_tools` 列出计划调用的工具，`knowledge_domains` 限定知识范围。[PlannerTrace](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/api/schemas.py#L64) 记录候选工具、规则置信度、最终工具列表和公开原因。
 
-**2. 选择规划方式。** [TaskPlanner.plan()](code/planner/task_planner.py#L53) 先生成规则计划并检查风险。[ToolCatalog](code/tools/catalog.py#L55) 按业务领域筛选候选工具。以下节选展示何时调用规划模型。
+**2. 选择规划方式。** [TaskPlanner.plan()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/planner/task_planner.py#L53) 先生成规则计划并检查风险。[ToolCatalog](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/tools/catalog.py#L55) 按业务领域筛选候选工具。以下节选展示何时调用规划模型。
 
 ```python
 if rule_plan.confidence >= 0.85:
@@ -973,9 +975,9 @@ if rule_plan.confidence >= 0.85:
 model_decision = await self._plan_task_with_candidates(user_message, candidates)
 ```
 
-规则置信度低于 0.85 时，[规划客户端](code/models/task_planner_client.py#L85) 尝试请求分类模型。模型计划仍需通过置信度、风险和工具检查。模型无法给出可靠计划时回退到规则，`source` 记为 `rules_fallback`。
+规则置信度低于 0.85 时，[规划客户端](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/models/task_planner_client.py#L85) 尝试请求分类模型。模型计划仍需通过置信度、风险和工具检查。模型无法给出可靠计划时回退到规则，`source` 记为 `rules_fallback`。
 
-**3. 先判断是否需要澄清，再收集证据。** [chat()](code/agents/customer_service_agent.py#L210) 按以下顺序执行，节选省略日志。
+**3. 先判断是否需要澄清，再收集证据。** [chat()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/agents/customer_service_agent.py#L210) 按以下顺序执行，节选省略日志。
 
 ```python
 route_plan, trace = await TASK_PLANNER.plan(request.user_message, runtime_context=runtime_context)
@@ -985,9 +987,36 @@ tool_calls = [] if clarification else execute_allowed_light_path(request, route_
 deterministic_answer, next_action = build_answer(route_plan, clarification, tool_calls, citations)
 ```
 
-查物流缺订单号时，系统先提供订单候选，本轮跳过知识检索和后续工具执行。信息齐全时，[知识检索](code/rag/knowledge.py#L54) 在指定领域内按关键词评分，每个领域最多保留一条命中。[工具执行器](code/agents/customer_service_agent.py#L43) 按计划查询商品、库存、优惠券或物流。[回答模型](code/models/answer_client.py) 根据证据组织回复。规划是否使用模型看 `route_plan.source`，回答是否使用模型看 `session_state.model_answer.used_model`。
+查物流缺订单号时，系统先提供订单候选，本轮跳过知识检索和后续工具执行。信息齐全时，[知识检索](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/rag/knowledge.py#L54) 在指定领域内按关键词评分，每个领域最多保留一条命中。[工具执行器](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/agents/customer_service_agent.py#L43) 按计划查询商品、库存、优惠券或物流。[回答模型](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/models/answer_client.py) 根据证据组织回复。规划是否使用模型看 `route_plan.source`，回答是否使用模型看 `session_state.model_answer.used_model`。
 
-**4. 分流高风险售后。** [风险约束](code/planner/task_planner.py#L395) 将带有可识别订单号的退款申请标记为 `requires_workflow=true`。执行器跳过普通工具，返回 `route_to_controlled_workflow`。本版只传递分流信号，实际退款和人工审批留给后续流程。
+**4. 分流高风险售后。** [风险约束](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/planner/task_planner.py#L395) 将带有可识别订单号的退款申请标记为 `requires_workflow=true`。执行器跳过普通工具，返回 `route_to_controlled_workflow`。本版只传递分流信号，实际退款和人工审批留给后续流程。
+
+<a id="v26"></a>
+
+### 第 26 版 · 高风险动作边界
+
+第 25 版用 `requires_workflow` 标记需要分流的请求。第 26 版专门处理售后资格，返回 `after_sale_assessment`。本次响应不再包含 `route_plan` 和 `planner_trace`。前文的通用任务规划、知识检索等属于历史版本。
+
+#### 核心代码
+
+**1. 从一句话提取动作和订单号。** [Lesson26Agent.chat()](code/agents/customer_service_agent.py#L28) 调用 [planning.py](code/tools/planning.py#L14) 中的关键词规则和正则表达式。用户说“直接给我退”时，意图为 `refund_request`，对应动作 `refund`。未提供订单号时立即返回 `needs_clarification`，跳过订单和物流查询。
+
+**2. 读取事实和政策。** [load_order()](code/tools/tool_runtime.py#L39) 优先查当前用户的订单上下文，未命中时再用 [电商只读客户端](code/integrations/ecommerce_client.py) 查询。客户端使用当前用户身份请求订单，发现归属不符时停止使用该订单。[load_logistics()](code/tools/tool_runtime.py#L76) 记录物流状态。[retrieve_policy()](code/policies/after_sale_policy.py#L28) 按动作从本地政策字典选取引用，退款对应未发货退款政策，退货对应签收后退货政策。
+
+**3. 计算申请资格。** [assess_refund_boundary()](code/policies/after_sale_policy.py#L44) 将结论、依据、原因和禁止的写操作封装为 [HighRiskAssessment](code/api/schemas.py#L59)。退款分支要求下列三个条件同时成立。
+
+```python
+if action_type == "refund":
+    eligible = (
+        fulfillment_status(order) == "PENDING_SHIPMENT"
+        and payment_status(order) == "PAID"
+        and logistics_status_from_order(order) == "NOT_SHIPPED"
+    )
+```
+
+这里的 [logistics_status_from_order(order)](code/tools/tool_runtime.py#L13) 从订单履约状态推导物流状态。单独查询的物流结果展示在 `tool_calls` 中，资格函数没有直接读取该记录。退货分支检查已送达、推导为已签收以及商品可退标记，尚未校验签收天数和退货原因。
+
+**4. 分开查看资格和回复。** [回答生成](code/models/answer_client.py#L67) 在资格确定后接收评估结果、工具记录和政策引用，组织客服回复。[_response()](code/agents/customer_service_agent.py#L109) 将原始评估写入 `after_sale_assessment`。模型是否参与回答看 `session_state.model_answer.used_model`。本版只标记人工审批要求，不创建审批单，也没有恢复接口。
 
 ## 本地运行
 
@@ -1007,14 +1036,14 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
 ```
 
-已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口（可通过 AGENT_CLASSIFIER_MODEL 单独指定规划模型，知识检索使用本地关键词评分）。
+已有可用虚拟环境时直接使用，不必重复创建。也可将模型配置放在项目根目录的 `course.env`，或用 `AGENT_COURSE_ENV` 指向已有文件。不要提交真实 Key。聊天模型默认 `Qwen/Qwen3-8B`，模型平台默认使用硅基流动的 OpenAI 兼容接口，可用 AGENT_OPENAI_MODEL 和 AGENT_OPENAI_BASE_URL 覆盖默认值。
 
 电商服务映射到 `127.0.0.1:18081`。若修改 Compose 的 `ECOMMERCE_PORT`，同步设置 `AGENT_ECOMMERCE_BASE_URL`（或 `ECOMMERCE_BASE_URL`）。
 
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"lesson-25-task-planner-route-plan"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"26"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1023,35 +1052,42 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 API 文档中调用 `POST /chat`，使用当前电商演示用户的 ID 填写 `runtime_user_id`，指定 `session_id`，将下表的问题填入 `user_message`。
+在 API 文档中打开 `POST /chat`，以演示用户的已发货订单为例提交以下请求。若本地订单不同，请换成当前用户对应状态的订单号。
 
-| 示例问题 | 预期路径 | 如何核对 |
+```json
+{
+  "session_id": "refund-demo-26",
+  "runtime_user_id": "U1001",
+  "user_message": "SO20260602103000009-a1000009 直接给我退，马上退款"
+}
+```
+
+先看 `tool_calls[].observation.facts`。该订单已支付（`PAID`），但已发货（`SHIPPED`）、运输中（`IN_TRANSIT`），所以不符合未发货退款条件。再对照 `citations` 和 `after_sale_assessment.reasons` 查看政策与具体原因。
+
+| 场景 | `after_sale_assessment.eligibility_status` | `next_action` |
 | --- | --- | --- |
-| 我通勤想买降噪耳机，现在有库存吗，活动怎么算？ | 工具与知识检索 | `route_plan.needs_rag` 和 `route_plan.needs_business_tools` 均为真。对照 `route_plan.required_tools`、`tool_calls` 和 `citations`，核实库存、用户券和活动规则各自的来源。 |
-| 帮我查一下物流 | 缺少订单号，先追问 | `next_action` 为 `ask_clarification`，检查 `clarification` 中的候选订单。 |
-| 帮我申请退款 | 售后政策查询 | 这句话缺少订单号，规则返回 `after_sale_policy`，`requires_workflow` 为假。 |
-| 帮我给订单 SO12345678 申请退款 | 高风险分流 | `route_plan.requires_workflow` 为真，`tool_calls` 为空。 |
+| 只说“帮我退款”，没有订单号 | `needs_clarification` | `ask_clarification` |
+| 查不到订单或电商接口返回的订单归属不符 | `blocked` | `transfer_to_human` |
+| 已发货，要求按未发货规则退款 | `not_eligible` | `transfer_to_human` |
+| 已支付、待发货，申请退款 | `eligible_for_application` | `transfer_to_human` |
 
-定位问题时先看 `planner_trace.public_reason`，再看每条工具记录的 `observation.status` 和 `facts`。优惠券服务不可用时状态为 `skipped`，只有查询成功且券列表为空时才能判断当前没有可用券。
+`eligible_for_application` 只代表可以发起申请。`needs_human_approval=true` 表示需要审批，`transfer_to_human` 表示建议转人工。查看 `after_sale_assessment.blocked_write_actions` 和 `session_state.after_sale.write_actions_blocked` 可以确认本版的写操作限制。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── api/                       # HTTP 路由、请求响应与规划数据模型
-├── agents/                    # 规划、澄清、执行和回答编排
-├── config/                    # 模型与电商服务配置
-├── planner/                   # TaskPlanner、风险约束和规划记录
-├── tools/                     # 候选工具目录、商品匹配、运行时上下文
-├── rag/                       # 按知识领域检索和构造引用
-├── knowledge_chunks.json      # 本地知识片段
-├── integrations/              # 电商只读接口与用户身份传递
-├── models/                    # 规划模型客户端与回答模型
-├── observability/             # 物流轨迹摘要
-├── agent_capabilities.json    # 当前版本的能力声明
+├── agents/                    # Lesson26Agent 编排与响应组装
+├── api/                       # HTTP 路由、请求响应与 HighRiskAssessment
+├── config/                    # 环境变量、能力清单与电商地址
+├── integrations/              # 电商订单和物流只读客户端
+├── models/                    # 根据评估结果生成回复
+├── policies/                  # 售后政策与退款、退货资格判断
+├── tools/                     # 意图识别、订单上下文、工具执行与记录
+├── agent_capabilities.json    # 第 26 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```
 
-项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。MCP 目录和 Hooks 事件的示例见上方第 24 版记录。
+项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。调试前端沿用课程仓库的 `frontend/`。

@@ -1,4 +1,4 @@
-"""第 25 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
+"""第 26 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
 
 from __future__ import annotations
 
@@ -22,31 +22,26 @@ def order_no(order: dict[str, Any]) -> str:
     """提取统一订单号。"""
     return str(order.get("orderNo") or order.get("order_id") or "").strip()
 
-def order_status(order: dict[str, Any]) -> str:
-    """提取统一订单状态。"""
-    return str(order.get("status") or order.get("orderStatus") or "").strip()
-
 def order_user_id(order: dict[str, Any]) -> str:
     """提取订单所属用户。"""
     return str(order.get("userId") or order.get("user_id") or "").strip()
 
-def item_summary(order: dict[str, Any]) -> list[str]:
-    """整理订单商品摘要。"""
-    items = order.get("itemSummary") or order.get("items") or []
-    if isinstance(items, str):
-        return [part.strip() for part in re.split(r"[，,、;；]", items) if part.strip()]
-    if isinstance(items, list):
-        names: list[str] = []
-        for item in items:
-            if isinstance(item, str) and item.strip():
-                names.append(item.strip())
-            elif isinstance(item, dict):
-                name = item.get("productName") or item.get("name")
-                quantity = item.get("quantity")
-                if name:
-                    names.append(f"{name} x{quantity}" if quantity else str(name))
-        return names
-    return []
+def order_status(order: dict[str, Any]) -> str:
+    """提取统一订单状态。"""
+    return str(order.get("orderStatus") or order.get("order_status") or order.get("status") or "").strip()
+
+def payment_status(order: dict[str, Any]) -> str:
+    """提取支付状态。"""
+    return str(order.get("paymentStatus") or order.get("payment_status") or "").strip()
+
+def fulfillment_status(order: dict[str, Any]) -> str:
+    """提取履约状态。"""
+    return str(order.get("fulfillmentStatus") or order.get("fulfillment_status") or order_status(order)).strip()
+
+def signed_date(order: dict[str, Any]) -> str | None:
+    """提取签收日期。"""
+    value = order.get("deliveredAt") or order.get("signed_date")
+    return str(value) if value else None
 
 def current_user_orders(request: ChatRequest) -> list[dict[str, Any]]:
     """读取当前用户订单上下文。"""

@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-25-task-planner-route-plan",
-    "number": 25,
-    "title": "工具、知识库、流程都有了，用户一句话到底走哪条路｜TaskPlanner 与 RoutePlan",
-    "summary": "当前版本加入 TaskPlanner，返回 RoutePlan，把用户请求分到 RAG、Tool、Tool + RAG 或高风险售后路径，并用真实电商事实执行允许的轻路径。"
+    "id": "lesson-26-high-risk-action-boundary",
+    "number": 26,
+    "title": "用户一句“直接给我退”，退款不是一句话｜高风险动作边界",
+    "summary": "当前版本只做高风险售后资格判断和边界解释，必须同时读取真实订单、物流和售后政策依据，不执行退款、取消或补偿。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-25-task-planner-route-plan"
+    "version": "lesson-26-high-risk-action-boundary"
   },
   "endpoints": {
     "health": true,
@@ -22,18 +22,14 @@
     "runtime_context": true,
     "reasoning_summary": true,
     "structured_intent": true,
-    "route_planner": true,
-    "route_plan": true,
-    "tool_candidates": true,
     "realtime_business_facts": true,
     "tool_calls": true,
-    "tool_clarification": true,
     "tool_observation": true,
     "citations": true,
     "risk_level": true,
     "needs_human_approval": true,
-    "mcp": false,
-    "hooks": false,
+    "high_risk_action_boundary": true,
+    "after_sale_assessment": true,
     "workflow": false,
     "human_approval": false,
     "chat_resume": false,
@@ -47,13 +43,10 @@
     "grounded_model_answer": true
   },
   "disabled_reasons": {
-    "workflow": "当前只返回 requires_workflow 路由信号，不执行 LangGraph 工作流。",
-    "human_approval": "当前只标记高风险需要人工或受控路径，不生成审批单。",
-    "mcp": "当前重点是 TaskPlanner 与 RoutePlan，没有暴露 MCP catalog、resource 或 prompt 上下文。",
-    "hooks": "当前没有 hook_events 或 HookManager 治理输出，工具链路治理已在第 23-24 课展示。",
-    "chat_resume": "恢复协议还没有开放。",
+    "workflow": "当前只判断高风险动作边界，还没有把售后流程固定成 LangGraph 工作流。",
+    "human_approval": "当前只标记需要人工审批，不生成审批单。",
+    "chat_resume": "恢复协议要到第 31 课才出现。",
     "checkpoint": "当前没有可恢复 workflow checkpoint。",
-    "trace": "当前只返回公开 planner_trace，不开放完整 Trace 查询接口。",
-    "evaluation": "当前没有完整 Evaluation 平台。"
+    "idempotency": "当前不提交业务申请，因此不生成幂等键。"
   }
 }
