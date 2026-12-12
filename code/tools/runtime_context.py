@@ -1,4 +1,4 @@
-"""第 26 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
+"""第 27 课：运行时上下文整理。只暴露当前用户可用的订单和页面摘要。"""
 
 from __future__ import annotations
 
@@ -43,9 +43,8 @@ def signed_date(order: dict[str, Any]) -> str | None:
     value = order.get("deliveredAt") or order.get("signed_date")
     return str(value) if value else None
 
-def current_user_orders(request: ChatRequest) -> list[dict[str, Any]]:
+def current_user_orders_from_context(context: dict[str, Any]) -> list[dict[str, Any]]:
     """读取当前用户订单上下文。"""
-    context = runtime_context(request)
     orders = as_order_list(context.get("currentUserOrders"))
     related_order_no = str(context.get("relatedOrderNo") or "").strip()
     if related_order_no and all(order_no(order) != related_order_no for order in orders):
@@ -63,10 +62,10 @@ def public_runtime_context(request: ChatRequest) -> dict[str, Any]:
         "currentUserOrderCount": len(as_order_list(context.get("currentUserOrders"))),
     }
 
-def find_context_order(request: ChatRequest, target_order_no: str) -> dict[str, Any] | None:
+def find_context_order(context: dict[str, Any], target_order_no: str) -> dict[str, Any] | None:
     """在当前用户上下文里查找订单。"""
     target = target_order_no.lower()
-    for order in current_user_orders(request):
+    for order in current_user_orders_from_context(context):
         if order_no(order).lower() == target:
             return order
     return None

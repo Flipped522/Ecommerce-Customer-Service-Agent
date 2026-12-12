@@ -1,4 +1,4 @@
-"""第 26 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
+"""第 27 课：Agent 编排层。每课只在这里串联已经长出的模块。"""
 
 from __future__ import annotations
 
@@ -15,10 +15,11 @@ from tools.planning import *
 from tools.tool_runtime import *
 from models.answer_client import compose_grounded_answer
 from policies.after_sale_policy import *
+from workflows.after_sale_workflow import WORKFLOW, AfterSaleWorkflowState
 
 
-class Lesson26Agent:
-    """第 26 课：高风险动作只能做资格判断，不能被自然语言直接执行。"""
+class Lesson27Agent:
+    """第 27 课：用 LangGraph 把售后流程节点画死。"""
 
     def __init__(self) -> None:
         """初始化课程对象需要的协作模块，让 main.py 保持薄入口。"""
@@ -31,79 +32,38 @@ class Lesson26Agent:
         self._message_count_by_session[request.session_id] = self._message_count_by_session.get(request.session_id, 0) + 1
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "已识别售后动作意图", teaching=True, intent=intent)
-        order_id = extract_order_id(request.user_message)
-        action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        log_course_event("ACTION_BOUNDARY", "已区分退款、退货与未知高风险动作", teaching=True, action_type=action_type, has_order_id=bool(order_id))
-
-        if not order_id:
-            assessment = HighRiskAssessment(
-                action_type=action_type,
-                order_id=None,
-                eligibility_status="needs_clarification",
-                risk_level="high",
-                needs_human_approval=True,
-                evidence_checklist=[],
-                policy_basis=[],
-                reasons=["高风险售后必须先提供订单号，不能只凭一句自然语言执行。"],
-                blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
-            )
-            return self._response(
-                request=request,
-                message_count=message_count,
-                intent=intent,
-                answer="请先提供要处理的订单号。我可以帮你判断退款或退货资格，但不会直接退款、取消或补偿。",
-                tool_calls=[],
-                citations=[],
-                assessment=assessment,
-                next_action="ask_clarification",
-            )
-
-        order, order_call = load_order(order_id, request)
-        log_course_event("ORDER_FACT_LOOKUP", "当前用户订单事实查询完成", teaching=True, found=order is not None)
-        tool_calls = [order_call]
-        logistics_call: ToolCallRecord | None = None
-        if order is not None:
-            logistics_call = load_logistics(order, request.runtime_user_id)
-            tool_calls.append(logistics_call)
-        citations, policy_call = retrieve_policy(action_type)
-        log_course_event("POLICY_RETRIEVED", "高风险动作规则检索完成", teaching=True, citation_count=len(citations))
-        tool_calls.append(policy_call)
-        assessment = assess_refund_boundary(order, citations, action_type)
-        log_course_event("RISK_ASSESSED", "确定性代码已完成高风险资格判断", teaching=True, eligibility_status=assessment.eligibility_status, needs_human_approval=assessment.needs_human_approval)
-        tool_calls.append(
-            make_tool_call(
-                "check_after_sale_boundary",
-                {"order_id": order_id, "action_type": action_type},
-                "最终只输出资格判断和边界，不执行写动作。",
-                "已完成高风险动作边界判断。",
-                {
-                    "eligibility_status": assessment.eligibility_status,
-                    "needs_human_approval": assessment.needs_human_approval,
-                    "blocked_write_actions": assessment.blocked_write_actions,
-                },
-            )
-        )
-
-        if assessment.eligibility_status == "eligible_for_application":
-            answer = (
-                f"订单 {order_id} 目前只判断为可以发起售后申请。"
-                "我不会因为你一句“直接给我退”就执行退款、取消订单或补偿；后续必须进入受控售后流程。"
-            )
-        else:
-            answer = (
-                f"订单 {order_id} 当前不能直接进入退款执行。"
-                f"{assessment.reasons[0]}我只能解释依据并建议转人工复核。"
-            )
+        log_course_event("INTENT_CLASSIFIED", "已识别是否进入售后工作流", teaching=True, intent=intent)
+        workflow_state = WORKFLOW.run(request)
+        log_course_event("WORKFLOW_COMPLETED", "LangGraph 售后流程已到达本课停止边界", teaching=True, current_node=workflow_state["current_node"], node_count=len(workflow_state["node_history"]))
+        assessment = workflow_state["assessment"]
+        assert assessment is not None
+        workflow = self._workflow_summary(workflow_state)
+        next_action: NextAction = "ask_clarification" if assessment.eligibility_status == "needs_clarification" else "transfer_to_human"
+        answer = workflow_state["answer"]
         return self._response(
             request=request,
             message_count=message_count,
             intent=intent,
             answer=answer,
-            tool_calls=tool_calls,
-            citations=citations,
+            tool_calls=workflow_state["tool_calls"],
+            citations=workflow_state["citations"],
             assessment=assessment,
-            next_action="transfer_to_human",
+            workflow=workflow,
+            next_action=next_action,
+        )
+
+    @staticmethod
+    def _workflow_summary(state: AfterSaleWorkflowState) -> WorkflowSummary:
+        """把 LangGraph 状态压缩成前端可观察的 workflow 摘要。"""
+        return WorkflowSummary(
+            workflow_id=state["workflow_id"],
+            workflow_type=state["workflow_type"],
+            status=state["status"],
+            current_node=state["current_node"],
+            pending_action=state["pending_action"],
+            node_history=state["node_history"],
+            used_langgraph=True,
+            boundary="StateGraph 固定售后节点顺序；本课不提交申请、不审批、不返回 resume_token。",
         )
 
     def _response(
@@ -116,6 +76,7 @@ class Lesson26Agent:
         tool_calls: list[ToolCallRecord],
         citations: list[Citation],
         assessment: HighRiskAssessment,
+        workflow: WorkflowSummary,
         next_action: NextAction,
     ) -> ChatResponse:
         """把内部评估或工作流状态组装成课程 API 的公开响应。"""
@@ -124,14 +85,14 @@ class Lesson26Agent:
             deterministic_answer=answer,
             facts={"assessment": assessment, "tool_calls": tool_calls},
             citations=citations,
-            workflow=None,
+            workflow=workflow,
             risk_level="high" if intent in {"refund_request", "return_request"} else "low",
             next_action=next_action,
         )
         answer = model_result.answer
 
         session_state = {
-            "agent_version": "lesson-26-high-risk-action-boundary",
+            "agent_version": "lesson-27-langgraph-workflow",
             "message_count": message_count,
             "model_answer": model_result.model_dump(),
             "runtime_context": {
@@ -145,7 +106,8 @@ class Lesson26Agent:
                 "assessment": assessment.model_dump(),
                 "write_actions_blocked": True,
             },
-            "next_gap": "现在只能做高风险边界判断；复杂售后步骤还没有被固定成 LangGraph 工作流。",
+            "workflow": workflow.model_dump(),
+            "next_gap": "售后流程已经被 StateGraph 固定，但未发货退款和签收后退货还没有拆成各自更细的业务流程。",
         }
         return ChatResponse(
             session_id=request.session_id,
@@ -154,13 +116,14 @@ class Lesson26Agent:
             citations=citations,
             tool_calls=tool_calls,
             after_sale_assessment=assessment,
+            workflow=workflow,
             next_action=next_action,
             risk_level="high" if intent in {"refund_request", "return_request"} else "low",
             needs_human_approval=True if intent in {"refund_request", "return_request"} else False,
             reasoning_summary=[
-                "高风险售后不能由自然语言直接触发写动作。",
-                "资格判断必须同时查看订单状态、物流状态和售后政策依据。",
-                "本课还没有售后工作流、HITL、/chat/resume、Checkpoint 或幂等提交。",
+                "高风险售后进入 LangGraph StateGraph，而不是交给自由 Agent 决定节点顺序。",
+                "固定节点依次完成售后类型识别、订单校验、物流读取、政策检索和资格判断。",
+                "本课还没有 HITL、/chat/resume、Checkpoint 或幂等提交。",
             ],
             session_state=session_state,
         )

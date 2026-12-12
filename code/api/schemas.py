@@ -1,4 +1,4 @@
-"""第 26 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
+"""第 27 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
 
 from __future__ import annotations
 
@@ -68,6 +68,17 @@ class HighRiskAssessment(BaseModel):
     reasons: list[str]
     blocked_write_actions: list[str]
 
+class WorkflowSummary(BaseModel):
+    """WorkflowSummary 承载本课逐步长出的 Agent 模块能力。"""
+    workflow_id: str
+    workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
+    status: Literal["running", "completed", "blocked"]
+    current_node: str
+    pending_action: str
+    node_history: list[str]
+    used_langgraph: bool
+    boundary: str
+
 class ChatResponse(BaseModel):
     """ChatResponse 承载本课逐步长出的 Agent 模块能力。"""
     session_id: str
@@ -76,6 +87,7 @@ class ChatResponse(BaseModel):
     citations: list[Citation]
     tool_calls: list[ToolCallRecord]
     after_sale_assessment: HighRiskAssessment | None = None
+    workflow: WorkflowSummary | None = None
     next_action: NextAction
     risk_level: RiskLevel
     needs_human_approval: bool

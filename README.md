@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 26 版 · 高风险动作边界**。用户提出退款或退货时，Agent 查询订单与物流，引用售后政策并解释申请资格。即使条件满足，也不会创建申请、批准退款、取消订单或发放补偿。
+当前为**第 27 版 · LangGraph 售后工作流**。Agent 按固定顺序核对订单、物流和政策，再判断退款或退货资格。信息不足时流程提前结束。所有路径都在提交前停止，不创建申请、不审批、不执行退款。
 
-[第 26 版核心代码](#v26) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 27 版核心代码](#v27) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -991,6 +991,7 @@ deterministic_answer, next_action = build_answer(route_plan, clarification, tool
 
 **4. 分流高风险售后。** [风险约束](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/986292c8813af628f2c59d4bc3562625993003df/code/planner/task_planner.py#L395) 将带有可识别订单号的退款申请标记为 `requires_workflow=true`。执行器跳过普通工具，返回 `route_to_controlled_workflow`。本版只传递分流信号，实际退款和人工审批留给后续流程。
 
+
 <a id="v26"></a>
 
 ### 第 26 版 · 高风险动作边界
@@ -999,11 +1000,11 @@ deterministic_answer, next_action = build_answer(route_plan, clarification, tool
 
 #### 核心代码
 
-**1. 从一句话提取动作和订单号。** [Lesson26Agent.chat()](code/agents/customer_service_agent.py#L28) 调用 [planning.py](code/tools/planning.py#L14) 中的关键词规则和正则表达式。用户说“直接给我退”时，意图为 `refund_request`，对应动作 `refund`。未提供订单号时立即返回 `needs_clarification`，跳过订单和物流查询。
+**1. 从一句话提取动作和订单号。** [Lesson26Agent.chat()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/agents/customer_service_agent.py#L28) 调用 [planning.py](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/tools/planning.py#L14) 中的关键词规则和正则表达式。用户说“直接给我退”时，意图为 `refund_request`，对应动作 `refund`。未提供订单号时立即返回 `needs_clarification`，跳过订单和物流查询。
 
-**2. 读取事实和政策。** [load_order()](code/tools/tool_runtime.py#L39) 优先查当前用户的订单上下文，未命中时再用 [电商只读客户端](code/integrations/ecommerce_client.py) 查询。客户端使用当前用户身份请求订单，发现归属不符时停止使用该订单。[load_logistics()](code/tools/tool_runtime.py#L76) 记录物流状态。[retrieve_policy()](code/policies/after_sale_policy.py#L28) 按动作从本地政策字典选取引用，退款对应未发货退款政策，退货对应签收后退货政策。
+**2. 读取事实和政策。** [load_order()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/tools/tool_runtime.py#L39) 优先查当前用户的订单上下文，未命中时再用 [电商只读客户端](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/integrations/ecommerce_client.py) 查询。客户端使用当前用户身份请求订单，发现归属不符时停止使用该订单。[load_logistics()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/tools/tool_runtime.py#L76) 记录物流状态。[retrieve_policy()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/policies/after_sale_policy.py#L28) 按动作从本地政策字典选取引用，退款对应未发货退款政策，退货对应签收后退货政策。
 
-**3. 计算申请资格。** [assess_refund_boundary()](code/policies/after_sale_policy.py#L44) 将结论、依据、原因和禁止的写操作封装为 [HighRiskAssessment](code/api/schemas.py#L59)。退款分支要求下列三个条件同时成立。
+**3. 计算申请资格。** [assess_refund_boundary()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/policies/after_sale_policy.py#L44) 将结论、依据、原因和禁止的写操作封装为 [HighRiskAssessment](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/api/schemas.py#L59)。退款分支要求下列三个条件同时成立。
 
 ```python
 if action_type == "refund":
@@ -1014,9 +1015,49 @@ if action_type == "refund":
     )
 ```
 
-这里的 [logistics_status_from_order(order)](code/tools/tool_runtime.py#L13) 从订单履约状态推导物流状态。单独查询的物流结果展示在 `tool_calls` 中，资格函数没有直接读取该记录。退货分支检查已送达、推导为已签收以及商品可退标记，尚未校验签收天数和退货原因。
+这里的 [logistics_status_from_order(order)](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/tools/tool_runtime.py#L13) 从订单履约状态推导物流状态。单独查询的物流结果展示在 `tool_calls` 中，资格函数没有直接读取该记录。退货分支检查已送达、推导为已签收以及商品可退标记，尚未校验签收天数和退货原因。
 
-**4. 分开查看资格和回复。** [回答生成](code/models/answer_client.py#L67) 在资格确定后接收评估结果、工具记录和政策引用，组织客服回复。[_response()](code/agents/customer_service_agent.py#L109) 将原始评估写入 `after_sale_assessment`。模型是否参与回答看 `session_state.model_answer.used_model`。本版只标记人工审批要求，不创建审批单，也没有恢复接口。
+**4. 分开查看资格和回复。** [回答生成](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/models/answer_client.py#L67) 在资格确定后接收评估结果、工具记录和政策引用，组织客服回复。[_response()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/34b4773753ce8d3461ad36c0cef02de13253e6a0/code/agents/customer_service_agent.py#L109) 将原始评估写入 `after_sale_assessment`。模型是否参与回答看 `session_state.model_answer.used_model`。本版只标记人工审批要求，不创建审批单，也没有恢复接口。
+
+<a id="v27"></a>
+
+### 第 27 版 · LangGraph 售后工作流
+
+第 26 版用业务规则判断申请资格。第 27 版保留这些规则，把执行顺序和提前结束的条件写进 [StateGraph](code/workflows/after_sale_workflow.py#L75)。同一张图可以走出三条路径。
+
+| 请求情况 | 实际执行的节点 |
+| --- | --- |
+| 缺订单号或售后类型不明确 | 识别意图 → 停止提交 |
+| 没查到有效订单或归属校验失败 | 识别意图 → 查订单 → 停止提交 |
+| 订单校验通过 | 识别意图 → 查订单 → 查物流 → 读取政策 → 判断资格 → 停止提交 |
+
+#### 核心代码
+
+**1. 每轮请求创建独立状态。** [Lesson27Agent.chat()](code/agents/customer_service_agent.py#L29) 调用 [AfterSaleWorkflow.run()](code/workflows/after_sale_workflow.py#L48)。工作流将用户、订单号和售后动作写入 [AfterSaleWorkflowState](code/workflows/after_sale_workflow.py#L17)，把节点历史初始化为空列表，再通过 `self.graph.invoke(initial_state)` 执行已编译的图。
+
+**2. 条件边决定能否继续查物流。** [构图代码](code/workflows/after_sale_workflow.py#L90) 把订单查询结果交给 [路由函数](code/workflows/after_sale_workflow.py#L197)。下面的字典将函数返回值映射到目标节点。
+
+```python
+graph.add_conditional_edges(
+    "load_order",
+    self._route_after_order,
+    {"load_logistics": "load_logistics", "stop_before_submission": "stop_before_submission"},
+)
+```
+
+当 `state.get("order") is None` 时，路由函数返回 `stop_before_submission`。这条边直接通向结束节点前的最后一步。路由函数本身不写入节点历史。订单有效时，流程继续查物流、[选取本地政策并判断资格](code/policies/after_sale_policy.py#L28)。
+
+**3. 节点完成后更新共享状态。** [_complete()](code/workflows/after_sale_workflow.py#L204) 返回本步业务数据和执行记录。LangGraph 保留其他状态字段，下一步可以继续使用已查到的订单。
+
+```python
+return {
+    **(updates or {}),
+    "current_node": node,
+    "node_history": [*state.get("node_history", []), node],
+}
+```
+
+**4. 分开看执行路径和业务结论。** [工作流摘要](code/agents/customer_service_agent.py#L56) 将执行路径公开为 [WorkflowSummary](code/api/schemas.py#L71)。`workflow.status=completed` 表示已完成判断，即使订单不符合条件也会出现这个值。申请资格看 `after_sale_assessment.eligibility_status`。本版没有人工审批、断点恢复或 `/chat/resume` 接口。
 
 ## 本地运行
 
@@ -1043,7 +1084,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"26"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"27"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1056,20 +1097,22 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ```json
 {
-  "session_id": "refund-demo-26",
+  "session_id": "refund-demo-27",
   "runtime_user_id": "U1001",
   "user_message": "SO20260602103000009-a1000009 直接给我退，马上退款"
 }
 ```
 
-先看 `tool_calls[].observation.facts`。该订单已支付（`PAID`），但已发货（`SHIPPED`）、运输中（`IN_TRANSIT`），所以不符合未发货退款条件。再对照 `citations` 和 `after_sale_assessment.reasons` 查看政策与具体原因。
+先看 `workflow.node_history`，再看 `tool_calls[].observation.facts`。该订单已支付（`PAID`），但已发货（`SHIPPED`）、运输中（`IN_TRANSIT`），所以不符合未发货退款条件。再对照 `citations` 和 `after_sale_assessment.reasons` 查看政策与具体原因。
 
 | 场景 | `after_sale_assessment.eligibility_status` | `next_action` |
 | --- | --- | --- |
 | 只说“帮我退款”，没有订单号 | `needs_clarification` | `ask_clarification` |
-| 查不到订单或电商接口返回的订单归属不符 | `blocked` | `transfer_to_human` |
+| 查不到订单或电商接口返回的订单归属不符 | `needs_clarification` | `ask_clarification` |
 | 已发货，要求按未发货规则退款 | `not_eligible` | `transfer_to_human` |
 | 已支付、待发货，申请退款 | `eligible_for_application` | `transfer_to_human` |
+
+提前结束时 `workflow.status` 为 `blocked`。看到 `load_order` 后直接进入 `stop_before_submission`，可检查订单工具返回的 `found` 和 `owner_matched`。此时未执行资格判断，[停止节点](code/workflows/after_sale_workflow.py#L158) 会补充一份 `needs_clarification` 评估。
 
 `eligible_for_application` 只代表可以发起申请。`needs_human_approval=true` 表示需要审批，`transfer_to_human` 表示建议转人工。查看 `after_sale_assessment.blocked_write_actions` 和 `session_state.after_sale.write_actions_blocked` 可以确认本版的写操作限制。
 
@@ -1078,14 +1121,15 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson26Agent 编排与响应组装
-├── api/                       # HTTP 路由、请求响应与 HighRiskAssessment
+├── agents/                    # Lesson27Agent 编排与响应组装
+├── api/                       # HTTP 路由、请求响应、HighRiskAssessment 与 WorkflowSummary
 ├── config/                    # 环境变量、能力清单与电商地址
 ├── integrations/              # 电商订单和物流只读客户端
 ├── models/                    # 根据评估结果生成回复
 ├── policies/                  # 售后政策与退款、退货资格判断
 ├── tools/                     # 意图识别、订单上下文、工具执行与记录
-├── agent_capabilities.json    # 第 26 版能力声明
+├── workflows/                 # StateGraph、条件路由与节点历史
+├── agent_capabilities.json    # 第 27 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```

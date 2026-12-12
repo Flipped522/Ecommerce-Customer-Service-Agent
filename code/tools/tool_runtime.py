@@ -1,4 +1,4 @@
-"""第 26 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
+"""第 27 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
 
 from __future__ import annotations
 
@@ -36,11 +36,11 @@ def make_tool_call(tool_name: str, arguments: dict[str, Any], reason: str, summa
         ),
     )
 
-def load_order(order_id: str, request: ChatRequest) -> tuple[dict[str, Any] | None, ToolCallRecord]:
+def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, ToolCallRecord]:
     """读取并校验当前用户订单。"""
-    order = find_context_order(request, order_id)
+    order = find_context_order(context or {}, order_id)
     if order is None:
-        order, allowed = order_fact_from_ecommerce(order_id, request.runtime_user_id)
+        order, allowed = order_fact_from_ecommerce(order_id, runtime_user_id)
     else:
         allowed = True
     if order is None:
