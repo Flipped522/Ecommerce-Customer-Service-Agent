@@ -17,9 +17,9 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson32Agent
+from agents.customer_service_agent import Lesson33Agent
 
-app = FastAPI(title="Lesson 32 Xiaozhe Agent Session Memory")
+app = FastAPI(title="Lesson 33 Xiaozhe Agent Runtime Context")
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,7 +29,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson32Agent()
+agent = Lesson33Agent()
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
@@ -39,7 +39,7 @@ def capabilities() -> dict[str, Any]:
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照的最小健康检查。"""
-    return {"status": "ok", "lesson": "32"}
+    return {"status": "ok", "lesson": "33"}
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> ChatResponse:
@@ -47,6 +47,6 @@ def chat(request: ChatRequest) -> ChatResponse:
     return agent.chat(request)
 
 @app.post("/chat/resume")
-def resume_chat(request: ChatResumeRequest) -> ChatResumeResponse:
-    """恢复一个暂停在 HITL 节点的售后 workflow。"""
+def chat_resume(request: ChatResumeRequest) -> ChatResumeResponse:
+    """恢复暂停中的高风险 workflow。"""
     return agent.resume(request)

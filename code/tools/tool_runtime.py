@@ -32,35 +32,38 @@ def make_tool_call(tool_name: str, arguments: dict[str, Any], reason: str, summa
         ),
     )
 
-def load_owned_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, ToolCallRecord]:
-    """读取当前用户拥有的订单，未通过归属校验时不写入记忆。"""
-    order = find_context_order(context, order_id)
+def load_order_for_runtime_context(order_id: str, context: RuntimeContextView) -> tuple[dict[str, Any] | None, ToolCallRecord, dict[str, Any]]:
+    """按系统侧 Runtime Context 校验订单访问权限。"""
+    runtime_user_id = str(context.system_only["user_id"])
+    page_context = context.trusted_for_model.get("page_context", {})
+    order = find_context_order(page_context if isinstance(page_context, dict) else {}, order_id)
     if order is None:
-        order, allowed = order_fact_from_ecommerce(order_id, runtime_user_id)
-    else:
-        owner = order_user_id(order)
-        allowed = not owner or owner == runtime_user_id
+        order = order_fact_from_ecommerce(order_id, runtime_user_id)
     if order is None:
+        decision = {"allowed": False, "reason": "order_not_found"}
         return None, make_tool_call(
             "get_order_detail",
             {"order_id": order_id},
-            "只有查到可信订单事实，Memory 才能记最近订单。",
+            "页面上下文或用户问题提到订单时，必须先做系统侧订单校验。",
             "没有查到该订单。",
             {"order_id": order_id, "found": False},
-        )
-    if not allowed:
+        ), decision
+    owner = order_user_id(order)
+    if owner and owner != runtime_user_id:
+        decision = {"allowed": False, "reason": "order_owner_mismatch"}
         return None, make_tool_call(
             "get_order_detail",
             {"order_id": order_id},
-            "最近订单必须属于当前登录用户，不能把越权订单写进记忆。",
+            "Runtime Context 里的 user_id 是权限校验依据，不能被用户自述覆盖。",
             f"{order_id} 不属于当前登录用户。",
             {"order_id": order_id, "found": True, "owner_matched": False},
-        )
+        ), decision
+    decision = {"allowed": True, "reason": "owner_matched"}
     return order, make_tool_call(
         "get_order_detail",
         {"order_id": order_id},
-        "把被业务系统确认过的订单作为短期会话记忆。",
-        f"{order_id} 当前订单状态 {order_status(order)}，物流状态 {logistics_status_from_order(order, logistics_fact_from_ecommerce(order_id, runtime_user_id))}。",
+        "订单读取必须绑定 Runtime Context 里的可信用户身份。",
+        f"{order_id} 属于当前登录用户，订单状态 {order_status(order)}。",
         {
             "order_id": order_id,
             "found": True,
@@ -68,19 +71,4 @@ def load_owned_order(order_id: str, runtime_user_id: str, context: dict[str, Any
             "order_status": order_status(order),
             "logistics_status": logistics_status_from_order(order),
         },
-    )
-
-def build_logistics_call(order: dict[str, Any], runtime_user_id: str) -> ToolCallRecord:
-    """补充物流事实，不把原始物流详情写入公开响应。"""
-    order_id = order_no(order)
-    logistics = logistics_fact_from_ecommerce(order_id, runtime_user_id)
-    return make_tool_call(
-        "get_order_logistics",
-        {"order_id": order_id},
-        "售后 workflow 需要物流状态作为资格判断证据。",
-        f"{order_id} 当前物流状态 {logistics_status_from_order(order, logistics)}。",
-        {
-            "order_id": order_id,
-            "logistics_status": logistics_status_from_order(order, logistics),
-        },
-    )
+    ), decision

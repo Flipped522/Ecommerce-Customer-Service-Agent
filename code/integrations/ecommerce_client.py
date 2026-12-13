@@ -46,31 +46,10 @@ def ecommerce_get(
         return None
     return payload.get("data")
 
-def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
+def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
     """优先从业务后端读取订单事实，并校验订单归属。"""
     try:
         order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
     except Exception:
-        return None, True
-    if not isinstance(order, dict):
-        return None, True
-    owner = order_user_id(order)
-    return order, not owner or owner == current_user_id
-
-def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
-    """读取订单物流事实，用于售后资格和物流回答。"""
-    try:
-        logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
-    except Exception:
         return None
-    return logistics if isinstance(logistics, dict) else None
-
-def business_order_snapshot(order_id: str, current_user_id: str) -> dict[str, Any] | None:
-    """恢复审批前重新读取订单快照，避免沿用过期 checkpoint。"""
-    order, _allowed = order_fact_from_ecommerce(order_id, current_user_id)
-    if order is None:
-        return None
-    logistics = logistics_fact_from_ecommerce(order_id, current_user_id)
-    if logistics is not None:
-        order = {**order, "_logistics": logistics}
-    return order
+    return order if isinstance(order, dict) else None

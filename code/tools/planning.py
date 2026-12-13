@@ -17,12 +17,6 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 
-PRODUCT_ALIASES: dict[str, str] = {
-    "耳机": "降噪蓝牙耳机",
-    "降噪耳机": "降噪蓝牙耳机",
-    "音箱": "便携式蓝牙音箱",
-}
-
 def extract_order_id(user_message: str) -> str | None:
     """从用户消息里提取订单号，缺失时让上层进入澄清或记忆消歧。"""
     match = re.search(r"\b(?:SO[A-Za-z0-9_-]{6,}|[A-Za-z0-9][A-Za-z0-9_-]{5,})\b", user_message)
@@ -30,19 +24,10 @@ def extract_order_id(user_message: str) -> str | None:
 
 def classify_intent(user_message: str) -> Intent:
     """用轻量规则识别本轮意图，避免高风险动作直接进入普通回答。"""
-    if any(term in user_message for term in ["退货", "寄回", "7天无理由"]):
-        return "return_request"
-    if any(term in user_message for term in ["退款", "退钱", "取消订单", "直接给我退"]):
+    if any(term in user_message for term in ["退款", "退钱", "退货", "取消订单"]):
         return "refund_request"
-    if any(term in user_message for term in ["订单", "物流", "快递", "刚才那个", "当前订单"]):
+    if any(term in user_message for term in ["VIP", "会员", "黑卡", "权益", "补偿"]):
+        return "member_query"
+    if any(term in user_message for term in ["订单", "物流", "快递", "当前订单", "这个订单"]):
         return "order_query"
-    if any(term in user_message for term in ["商品", "推荐", "耳机", "音箱"]):
-        return "product_query"
     return "general_chat"
-
-def infer_product(user_message: str) -> str | None:
-    """从低风险偏好话术中推断商品名，只用于当前会话辅助。"""
-    for keyword, product_name in PRODUCT_ALIASES.items():
-        if keyword in user_message:
-            return product_name
-    return None

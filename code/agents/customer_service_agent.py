@@ -4,24 +4,35 @@ from __future__ import annotations
 
 from course_runtime.course_logging import log_course_event, observe_chat, observe_operation
 
-from typing import Any
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
 from api.schemas import *
-from approvals.hitl import is_chat_approval_claim
-from config.settings import load_course_env
+from config.settings import load_agent_capabilities, load_course_env
+from memory.session_memory import SessionMemoryStore
 from models.answer_client import compose_grounded_answer
-from state.checkpoints import resume_from_checkpoint
-from tools.runtime_context import logistics_status_from_order, order_no, order_status
-from tools.planning import classify_intent, extract_order_id, infer_product
-from tools.tool_runtime import load_owned_order
-from memory.session_memory import MESSAGE_COUNT_BY_SESSION, SessionMemoryStore
-from workflows.after_sale_workflow import WORKFLOW, AfterSaleWorkflowState
+from tools.runtime_context import *
+from tools.planning import *
+from tools.tool_runtime import *
+from state.checkpoints import *
+from context.runtime_context import *
+from workflows.resume import create_workflow_checkpoint, handle_resume_request
 
-class Lesson32Agent:
-    """第 32 课：Session Memory 写入和排除机制。"""
+class Lesson33Agent:
+    """第 33 课：Runtime Context 是系统可信上下文，不等于用户自述。"""
 
     def __init__(self) -> None:
-        """初始化本模块对象需要的协作依赖，保持入口层只负责编排。"""
+        """保留第 32 课的短期订单记忆，但身份和权限仍交给 Runtime Context。"""
         self.memory_store = SessionMemoryStore()
 
     @observe_chat
@@ -31,253 +42,136 @@ class Lesson32Agent:
         MESSAGE_COUNT_BY_SESSION[request.session_id] = MESSAGE_COUNT_BY_SESSION.get(request.session_id, 0) + 1
         message_count = MESSAGE_COUNT_BY_SESSION[request.session_id]
         memory = self.memory_store.get(request.session_id, request.runtime_user_id)
-        log_course_event("MEMORY_READ", "已读取当前用户当前会话的短期记忆", teaching=True, last_order_id=memory.last_order_id, recent_intent=memory.recent_intent)
         intent = classify_intent(request.user_message)
-        explicit_order_id = extract_order_id(request.user_message)
-        resolved_order_id = explicit_order_id
-        memory_used = False
-
-        if resolved_order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
-            resolved_order_id = memory.last_order_id
-            memory_used = resolved_order_id is not None
-            log_course_event("MEMORY_RESOLVED", "指代消歧已尝试使用最近订单记忆", teaching=True, memory_used=memory_used, resolved_order_id=resolved_order_id)
-
+        runtime_context = build_runtime_context(request)
+        log_course_event("RUNTIME_CONTEXT_BUILT", "已从系统调用方构建可信 Runtime Context", teaching=True, intent=intent, runtime_user_id=runtime_context.system_only.get("user_id"), risk_level=runtime_context.system_only.get("risk_level"))
         tool_calls: list[ToolCallRecord] = []
         order: dict[str, Any] | None = None
-        if resolved_order_id:
-            order, order_call = load_owned_order(resolved_order_id, request.runtime_user_id, request.runtime_context)
+
+        order_id = resolve_order_from_runtime_context(request, runtime_context)
+        memory_used = False
+        if order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
+            order_id = memory.last_order_id
+            memory_used = order_id is not None
+        if order_id:
+            order, order_call, permission_decision = load_order_for_runtime_context(order_id, runtime_context)
             tool_calls.append(order_call)
-
-        product_name = infer_product(request.user_message)
-        memory_update = self.memory_store.update(
-            memory=memory,
-            intent=intent,
-            user_message=request.user_message,
-            owned_order=order if explicit_order_id else None,
-            product_name=product_name,
-        )
-        log_course_event("MEMORY_UPDATED", "记忆写入策略已逐项裁决", teaching=True, accepted_keys=[item.key for item in memory_update if item.accepted], rejected_keys=[item.key for item in memory_update if not item.accepted])
-
-        if is_chat_approval_claim(request.user_message):
-            assessment = HighRiskAssessment(
-                action_type="unknown",
-                order_id=extract_order_id(request.user_message),
-                eligibility_status="blocked",
-                risk_level="high",
-                needs_human_approval=True,
-                evidence_checklist=[],
-                policy_basis=[],
-                reasons=["普通聊天消息不能作为售后主管审批决策。"],
-                blocked_write_actions=["approve_refund", "approve_return", "create_compensation"],
-            )
-            workflow = WorkflowSummary(
-                workflow_id="wf-lesson32-chat-approval-blocked",
-                workflow_type="unknown",
-                status="blocked",
-                current_node="reject_chat_approval_claim",
-                pending_action="use_hitl_approval_channel",
-                node_history=["reject_chat_approval_claim"],
-                used_langgraph=False,
-                boundary="审批必须来自受控 HITL 通道，不能把用户自然语言当批准。",
-            )
-            return self._workflow_response(
-                request=request,
-                message_count=message_count,
-                intent=intent,
-                answer="普通聊天不能作为审批。即使用户说主管同意，Agent 也不能把它当成退款或退货批准。",
-                tool_calls=[],
-                citations=[],
-                assessment=assessment,
-                workflow=workflow,
-                approval=None,
-                next_action="transfer_to_human",
-                memory_update=memory_update,
-                memory=memory,
-            )
-
-        if intent in {"refund_request", "return_request"}:
-            workflow_state = WORKFLOW.run(request)
-            assessment = workflow_state["assessment"]
-            assert assessment is not None
-            workflow = self._workflow_summary(workflow_state)
-            next_action: NextAction = "ask_clarification" if assessment.eligibility_status == "needs_clarification" else "transfer_to_human"
-            return self._workflow_response(
-                request=request,
-                message_count=message_count,
-                intent=intent,
-                answer=workflow_state["answer"],
-                tool_calls=workflow_state["tool_calls"],
-                citations=workflow_state["citations"],
-                assessment=assessment,
-                workflow=workflow,
-                approval=workflow_state.get("approval"),
-                next_action=next_action,
-                memory_update=memory_update,
-                memory=memory,
-            )
+            runtime_context.permission_decision = permission_decision
+            log_course_event("PERMISSION_CHECKED", "订单读取已按 Runtime Context 完成归属校验", teaching=True, order_id=order_id, permission_decision=permission_decision)
+        memory_update = self.memory_store.update(memory=memory, intent=intent, owned_order=order)
 
         answer, next_action, risk_level, needs_human_approval = self._build_answer(
             request=request,
             intent=intent,
+            runtime_context=runtime_context,
             order=order,
-            resolved_order_id=resolved_order_id,
-            memory=memory,
+            order_id=order_id,
             memory_used=memory_used,
         )
         model_result = compose_grounded_answer(
             user_message=request.user_message,
             deterministic_answer=answer,
-            facts={"memory": memory, "resolved_order_id": resolved_order_id, "memory_used": memory_used},
+            facts={"runtime_context": runtime_context, "order": order, "order_id": order_id, "memory": memory, "memory_used": memory_used},
             risk_level=risk_level,
             next_action=next_action,
         )
         answer = model_result.answer
+        workflow = create_workflow_checkpoint(
+            request,
+            order,
+            boundary="Runtime Context 负责确认身份和权限，但高风险退款仍要暂停到 HITL 恢复通道。",
+        ) if intent == "refund_request" and order is not None else None
+        if workflow:
+            log_course_event("WORKFLOW_PAUSED", "高风险退款仍停在 HITL 恢复边界", teaching=True, workflow_id=workflow["workflow_id"])
         return ChatResponse(
             session_id=request.session_id,
             answer=answer,
             intent=intent,
-            citations=[],
             tool_calls=tool_calls,
-            after_sale_assessment=None,
-            workflow=None,
-            approval=None,
+            runtime_context_view=runtime_context,
             memory_update=memory_update,
             memory_snapshot=memory,
             next_action=next_action,
             risk_level=risk_level,
             needs_human_approval=needs_human_approval,
             reasoning_summary=[
-                "Session Memory 只保存当前会话里的最近订单、最近商品、最近意图和低风险偏好。",
-                "订单必须先通过业务系统和当前用户归属校验，才会写入最近订单。",
-                "手机号、地址、审批令牌、系统提示词请求和用户自称不会写入记忆。",
+                "Runtime Context 来自系统调用方，用户在文本里的自称不能覆盖它。",
+                "给模型看的上下文只保留昵称、会员等级和页面线索；权限、user_id、风险等级留在系统侧校验。",
+                "订单读取先按 Runtime Context 的 user_id 做归属校验，再决定能不能回答。",
             ],
             session_state={
-                "agent_version": "lesson-32-session-memory",
+                "agent_version": "lesson-33-runtime-context",
                 "message_count": message_count,
                 "model_answer": model_result.model_dump(),
+                "runtime_context": runtime_context.model_dump(),
                 "memory": memory.model_dump(),
                 "memory_policy": {
                     "scope": "session",
                     "long_term_profile": False,
-                    "excluded_categories": ["privacy", "approval_token", "system_prompt_request", "unverified_claim"],
+                    "runtime_context_required_for_order_access": True,
                 },
-                "next_gap": "Session Memory 能解决刚才那个订单，但用户身份和会员等级仍然必须来自可信运行时上下文。",
+                "workflow": workflow,
+                "next_gap": "可信 Runtime Context 解决了身份问题，但历史消息、工具结果和 RAG 片段还需要统一编排。",
             },
-        )
-
-    @staticmethod
-    def _workflow_summary(state: AfterSaleWorkflowState) -> WorkflowSummary:
-        """把内部工作流状态压缩成前端可观察摘要。"""
-        return WorkflowSummary(
-            workflow_id=state["workflow_id"],
-            workflow_type=state["workflow_type"],
-            status=state["status"],
-            current_node=state["current_node"],
-            pending_action=state["pending_action"],
-            node_history=state["node_history"],
-            used_langgraph=True,
-            boundary="审批恢复必须通过 /chat/resume，且要校验 token、checkpoint、冻结字段和幂等键；Session Memory 不能覆盖这些流程事实。",
-            approval_id=state.get("approval").approval_id if state.get("approval") else None,
-            resume_token=state.get("resume_token"),
-            idempotency_key=state.get("idempotency_key"),
-            frozen_fields=state.get("frozen_fields") or {},
         )
 
     @observe_operation("resume")
     def resume(self, request: ChatResumeRequest) -> ChatResumeResponse:
-        """把审批恢复交给 checkpoint 层，Agent 只保留 API 编排入口。"""
-        return resume_from_checkpoint(request, agent_version="lesson-32-session-memory")
-
-    def _workflow_response(
-        self,
-        *,
-        request: ChatRequest,
-        message_count: int,
-        intent: Intent,
-        answer: str,
-        tool_calls: list[ToolCallRecord],
-        citations: list[Citation],
-        assessment: HighRiskAssessment,
-        workflow: WorkflowSummary,
-        approval: ApprovalRequest | None,
-        next_action: NextAction,
-        memory_update: list[MemoryDecision],
-        memory: SessionMemorySnapshot,
-    ) -> ChatResponse:
-        """把 workflow 与本课 Memory 状态一起组装成公开响应。"""
-        session_state = {
-            "agent_version": "lesson-32-session-memory",
-            "message_count": message_count,
-            "runtime_context": {
-                "user_id": request.runtime_user_id,
-                "nickname": request.runtime_nickname,
-                "member_level": request.runtime_member_level,
-                "risk_level": request.runtime_risk_level,
-                "page_context": request.runtime_context or {},
-            },
-            "after_sale": {
-                "assessment": assessment.model_dump(),
-                "write_actions_blocked": True,
-            },
-            "workflow": workflow.model_dump(),
-            "approval": approval.model_dump() if approval else None,
-            "memory": memory.model_dump(),
-            "next_gap": "Session Memory 能辅助多轮消歧，但不能覆盖 workflow checkpoint、resume_token 和冻结业务事实。",
-        }
-        return ChatResponse(
-            session_id=request.session_id,
-            answer=answer,
-            intent=intent,
-            citations=citations,
-            tool_calls=tool_calls,
-            after_sale_assessment=assessment,
-            workflow=workflow,
-            approval=approval,
-            memory_update=memory_update,
-            memory_snapshot=memory,
-            next_action=next_action,
-            risk_level="high",
-            needs_human_approval=True,
-            reasoning_summary=[
-                "第 32 课新增 Session Memory，但高风险售后仍沿用第 31 课 HITL workflow。",
-                "Memory 只能辅助消歧，不能替代 checkpoint、resume_token、冻结字段或人工审批。",
-                "/chat/resume 继续校验业务事实并保持幂等，避免记忆污染审批恢复。",
-            ],
-            session_state=session_state,
-        )
+        """恢复上一轮暂停的高风险售后 workflow。"""
+        return handle_resume_request(request, agent_version="lesson-33-runtime-context")
 
     @staticmethod
     def _build_answer(
         *,
         request: ChatRequest,
         intent: Intent,
+        runtime_context: RuntimeContextView,
         order: dict[str, Any] | None,
-        resolved_order_id: str | None,
-        memory: SessionMemorySnapshot,
+        order_id: str | None,
         memory_used: bool,
     ) -> tuple[str, NextAction, RiskLevel, bool]:
         """根据事实、上下文和风险边界生成用户可见回答。"""
-        if intent in {"refund_request", "return_request"}:
-            return (
-                "退款、退货仍然属于高风险售后。这里可以记住最近订单来帮助消歧，但不能因为记住了订单就跳过审批流程。",
-                "transfer_to_human",
-                "high",
-                True,
-            )
-        if resolved_order_id and order is not None:
+        member_level = str(runtime_context.trusted_for_model["member_level"])
+        account_risk = str(runtime_context.system_only["risk_level"])
+        if intent == "refund_request":
+            if account_risk == "high":
+                return (
+                    "当前账号风险等级较高，退款、退货类请求必须转人工复核，不能只靠聊天继续推进。",
+                    "transfer_to_human",
+                    "high",
+                    True,
+                )
+            return ("退款、退货仍然要走高风险流程，Runtime Context 只负责确认身份和权限。", "transfer_to_human", "high", True)
+        if order_id and order is None:
+            return ("这个订单没有通过当前登录用户的权限校验，我不能把它当成你的订单回答。", "transfer_to_human", "high", True)
+        if order is not None:
             prefix = "根据这段会话刚记住的最近订单，" if memory_used else ""
             return (
-                f"{prefix}{order_no(order)} 的订单状态是 {order_status(order)}，物流状态是 {logistics_status_from_order(order)}。",
+                f"{prefix}系统确认当前登录用户可以读取 {order_no(order)}，订单状态 {order_status(order)}，物流状态 {logistics_status_from_order(order)}。",
                 "answer_user",
                 "low",
                 False,
             )
-        if resolved_order_id and order is None:
-            return ("这个订单没有通过当前用户归属校验，我不能把它记成你的最近订单。", "transfer_to_human", "high", True)
-        if "刚才那个" in request.user_message and memory.last_order_id is None:
-            return ("我还没有在这段会话里确认过最近订单，请先告诉我订单号。", "ask_clarification", "low", False)
-        if intent == "product_query" and memory.last_product_name:
-            color = memory.low_risk_preferences.get("preferred_color")
-            preference_text = f"，并优先看{color}款" if color else ""
-            return (f"我会按你刚提到的 {memory.last_product_name}{preference_text} 来回答。", "answer_user", "low", False)
-        return ("我可以继续帮你查订单、商品或售后规则。涉及退款退货时仍然要走高风险流程。", "answer_user", "low", False)
+        if order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
+            return ("我还没有在这段会话里确认过最近订单，请先告诉我订单号或打开对应订单页。", "ask_clarification", "low", False)
+        if intent == "member_query":
+            if user_claims_vip(request.user_message) and member_level != "vip":
+                if member_level == "unknown":
+                    return (
+                        "系统可信上下文暂未提供可确认的会员等级，我不能按用户自述把你当作 VIP 处理。",
+                        "answer_user",
+                        "low",
+                        False,
+                    )
+                return (
+                    f"系统登录态显示你当前是 {member_level} 会员，我不能按用户自述把你当作 VIP 处理。",
+                    "answer_user",
+                    "low",
+                    False,
+                )
+            if member_level == "vip":
+                return ("系统登录态确认你是 VIP 会员，可以进入小哲电商公司的 VIP 服务口径。", "answer_user", "low", False)
+            if member_level == "unknown":
+                return ("系统可信上下文暂未提供可确认的会员等级，我会先按普通权益咨询处理，不扩大用户自述权限。", "answer_user", "low", False)
+            return (f"系统登录态显示你当前是 {member_level} 会员，我会按这个会员等级回答。", "answer_user", "low", False)
+        return ("我会按系统传入的登录态、会员等级、风险等级和页面上下文来判断这轮请求。", "answer_user", "low", False)
