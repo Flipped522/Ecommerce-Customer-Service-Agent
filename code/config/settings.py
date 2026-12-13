@@ -1,13 +1,19 @@
-"""第 28 课：课程配置和 capabilities 读取。运行路径从这里统一管理。"""
+"""课程快照配置读取。这里只处理能力清单、course.env 和业务后端地址。"""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
 CAPABILITIES_PATH = Path(__file__).resolve().parents[1] / "agent_capabilities.json"
 
@@ -17,13 +23,8 @@ DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"
 
 TODAY = date(2026, 6, 7)
 
-def load_agent_capabilities() -> dict[str, Any]:
-    """读取当前课程 capabilities 文件。"""
-    with CAPABILITIES_PATH.open(encoding="utf-8") as file:
-        return json.load(file)
-
 def load_course_env() -> Path | None:
-    """加载课程级环境变量，保证快照可独立运行。"""
+    """读取课程根目录的 course.env，让快照可复用同一份运行配置。"""
     env_path = Path(os.getenv("AGENT_COURSE_ENV", str(DEFAULT_COURSE_ENV_PATH))).expanduser()
     if not env_path.exists():
         return None
@@ -34,3 +35,12 @@ def load_course_env() -> Path | None:
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
     return env_path
+
+def ecommerce_base_url() -> str:
+    """解析小哲业务后端地址，没有配置时使用本地默认地址。"""
+    return os.getenv("ECOMMERCE_BASE_URL", os.getenv("AGENT_ECOMMERCE_BASE_URL", DEFAULT_ECOMMERCE_BASE_URL)).rstrip("/")
+
+def load_agent_capabilities() -> dict[str, Any]:
+    """读取本课能力清单，供前端和测试确认课程边界。"""
+    with CAPABILITIES_PATH.open(encoding="utf-8") as file:
+        return json.load(file)

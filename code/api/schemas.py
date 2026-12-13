@@ -1,11 +1,10 @@
-"""第 28 课：请求、响应和状态模型。类型集中后，路由、工具、工作流都围绕同一套契约协作。"""
+"""Pydantic 请求响应模型。API 契约集中放在这里，避免散在 main.py。"""
 
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-
 
 ReasoningView = Literal["default", "off", "summary", "teaching"]
 
@@ -18,7 +17,6 @@ NextAction = Literal["answer_user", "ask_clarification", "transfer_to_human"]
 ToolStatus = Literal["success", "error"]
 
 class ChatRequest(BaseModel):
-    """ChatRequest 承载本课逐步长出的 Agent 模块能力。"""
     session_id: str = Field(..., description="当前对话会话 ID")
     runtime_user_id: str = Field(..., description="当前登录用户 ID，由调用方确认")
     runtime_nickname: str | None = Field(default=None, description="当前用户昵称")
@@ -30,7 +28,6 @@ class ChatRequest(BaseModel):
     runtime_context: dict[str, Any] | None = None
 
 class Citation(BaseModel):
-    """Citation 承载本课逐步长出的 Agent 模块能力。"""
     citation_id: str
     source_title: str
     source_path: str
@@ -38,13 +35,11 @@ class Citation(BaseModel):
     snippet: str
 
 class ToolAction(BaseModel):
-    """ToolAction 承载本课逐步长出的 Agent 模块能力。"""
     tool_name: str
     arguments: dict[str, Any]
     reason: str
 
 class Observation(BaseModel):
-    """Observation 承载本课逐步长出的 Agent 模块能力。"""
     tool_name: str
     status: ToolStatus
     summary: str
@@ -52,12 +47,10 @@ class Observation(BaseModel):
     omitted_fields: list[str] = Field(default_factory=list)
 
 class ToolCallRecord(BaseModel):
-    """ToolCallRecord 承载本课逐步长出的 Agent 模块能力。"""
     action: ToolAction
     observation: Observation
 
 class HighRiskAssessment(BaseModel):
-    """HighRiskAssessment 承载本课逐步长出的 Agent 模块能力。"""
     action_type: Literal["refund", "return", "unknown"]
     order_id: str | None
     eligibility_status: Literal["eligible_for_application", "not_eligible", "needs_clarification", "blocked"]
@@ -69,7 +62,6 @@ class HighRiskAssessment(BaseModel):
     blocked_write_actions: list[str]
 
 class WorkflowSummary(BaseModel):
-    """WorkflowSummary 承载本课逐步长出的 Agent 模块能力。"""
     workflow_id: str
     workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
     status: Literal["running", "completed", "blocked"]
@@ -80,7 +72,6 @@ class WorkflowSummary(BaseModel):
     boundary: str
 
 class ChatResponse(BaseModel):
-    """ChatResponse 承载本课逐步长出的 Agent 模块能力。"""
     session_id: str
     answer: str
     intent: Intent

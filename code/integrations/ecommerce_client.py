@@ -1,19 +1,22 @@
-"""第 28 课：小哲电商后端只读客户端。业务事实读取集中在集成层。"""
+"""小哲电商业务后端访问层。课程快照优先用运行时上下文，必要时再查业务 API。"""
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
 
 import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
-from config.settings import DEFAULT_ECOMMERCE_BASE_URL
-from tools.runtime_context import order_user_id
-
-
-def ecommerce_base_url() -> str:
-    """解析小哲电商后端地址。"""
-    return os.getenv("ECOMMERCE_BASE_URL", os.getenv("AGENT_ECOMMERCE_BASE_URL", DEFAULT_ECOMMERCE_BASE_URL)).rstrip("/")
+from config.settings import ecommerce_base_url
+from tools.runtime_context import *
 
 def delegated_service_headers(current_user_id: str | None) -> dict[str, str]:
     """课程 Agent 只用可信 Runtime Context 用户构造服务身份头。"""
@@ -31,7 +34,7 @@ def ecommerce_get(
     *,
     delegated_user_id: str | None = None,
 ) -> dict[str, Any] | list[Any] | None:
-    """调用小哲电商后端只读接口并返回 data。"""
+    """访问小哲电商业务后端，调用失败时返回空结果而不是阻断课程演示。"""
     response = httpx.get(
         f"{ecommerce_base_url()}{path}",
         headers=delegated_service_headers(delegated_user_id),
@@ -44,7 +47,7 @@ def ecommerce_get(
     return payload.get("data")
 
 def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
-    """优先从运行时上下文或小哲业务后端读取订单事实。"""
+    """优先从业务后端读取订单事实，并校验订单归属。"""
     try:
         order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
     except Exception:
@@ -55,7 +58,7 @@ def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tup
     return order, not owner or owner == current_user_id
 
 def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
-    """优先从订单事实和业务后端读取物流状态。"""
+    """读取订单物流事实，用于售后资格和物流回答。"""
     try:
         logistics = ecommerce_get(f"/api/orders/{target_order_no}/logistics", delegated_user_id=current_user_id)
     except Exception:

@@ -1,12 +1,24 @@
-"""第 28 课：售后政策判断层。高风险动作先查政策和资格，不直接写业务状态。"""
+"""售后政策和高风险资格判断。这里只判断边界，不直接执行退款。"""
 
 from __future__ import annotations
 
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
+
 from api.schemas import *
 from config.settings import TODAY
-from tools.runtime_context import fulfillment_status, order_no, order_status, payment_status, signed_date
-from tools.tool_runtime import logistics_status_from_order, make_tool_call
-
+from tools.runtime_context import *
+from tools.tool_runtime import make_tool_call
 
 POLICIES: dict[str, Citation] = {
     "POLICY-REFUND-UNSHIPPED": Citation(
@@ -26,7 +38,7 @@ POLICIES: dict[str, Citation] = {
 }
 
 def retrieve_policy(action_type: Literal["refund", "return", "unknown"]) -> tuple[list[Citation], ToolCallRecord]:
-    """读取售后政策依据。"""
+    """检索售后政策依据，给资格判断提供 citation。"""
     if action_type == "return":
         citations = [POLICIES["POLICY-RETURN-RECEIVED"]]
         query = "签收后退货政策"
@@ -42,7 +54,7 @@ def retrieve_policy(action_type: Literal["refund", "return", "unknown"]) -> tupl
     )
 
 def assess_refund_boundary(order: dict[str, Any] | None, citations: list[Citation], action_type: Literal["refund", "return", "unknown"]) -> HighRiskAssessment:
-    """判断高风险售后动作的资格和边界。"""
+    """综合订单、物流和政策判断售后资格与高风险边界。"""
     if order is None:
         return HighRiskAssessment(
             action_type=action_type,
@@ -70,11 +82,26 @@ def assess_refund_boundary(order: dict[str, Any] | None, citations: list[Citatio
         else:
             reasons.append("订单已经出库、发货或状态不满足未发货退款条件，不能按一句话直接退款。")
     elif action_type == "return":
-        eligible = fulfillment_status(order) == "DELIVERED" and logistics_status_from_order(order) == "SIGNED" and bool(order.get("returnable", True))
+        days_since_signed = signed_days(order)
+        within_window = days_since_signed is not None and days_since_signed <= 7
+        eligible = (
+            fulfillment_status(order) == "DELIVERED"
+            and logistics_status_from_order(order) == "SIGNED"
+            and is_returnable(order)
+            and within_window
+        )
+        evidence.extend(["签收时间", "商品可退属性", "退货原因"])
         if eligible:
-            reasons.append("订单已签收且商品支持退货，但仍只能发起申请，不能自动批准。")
+            reasons.append("订单已签收 {0} 天，商品支持退货，原因符合签收后退货基础条件。".format(days_since_signed))
         else:
-            reasons.append("订单或商品状态不满足签收后退货的基础条件。")
+            if fulfillment_status(order) != "DELIVERED" or logistics_status_from_order(order) != "SIGNED":
+                reasons.append("订单还没有签收，不能走签收后退货流程。")
+            elif not is_returnable(order):
+                reasons.append("该商品属于不支持无理由退货的商品，不能自动进入退货申请。")
+            elif not within_window:
+                reasons.append("订单签收已超过 7 天，不能按七天无理由直接进入退货申请。")
+            else:
+                reasons.append("订单或商品状态不满足签收后退货的基础条件。")
     else:
         reasons.append("用户没有说清楚是退款还是退货，需要先澄清售后类型。")
 
@@ -89,3 +116,10 @@ def assess_refund_boundary(order: dict[str, Any] | None, citations: list[Citatio
         reasons=reasons,
         blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
     )
+
+def signed_days(order: dict[str, Any]) -> int | None:
+    """计算签收距课程日期的天数，用于七天无理由判断。"""
+    signed_at = signed_date(order)
+    if not signed_at:
+        return None
+    return (TODAY - date.fromisoformat(str(signed_at))).days

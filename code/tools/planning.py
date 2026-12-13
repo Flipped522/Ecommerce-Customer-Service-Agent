@@ -1,25 +1,29 @@
-"""第 28 课：工具规划和意图识别。这里决定走只读工具、澄清还是高风险边界。"""
+"""轻量意图识别和参数提取。复杂执行计划会放到 planner 或 workflow。"""
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Any
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
 from api.schemas import *
-from tools.contracts import *
-from tools.runtime_context import *
-from integrations.ecommerce_client import *
-
 
 def extract_order_id(user_message: str) -> str | None:
-    """从用户消息中提取订单号。"""
-    # Python 的 Unicode `\b` 会把中文和英文字母都视为单词字符，订单号紧贴中文时反而匹配不到。
-    # 这里改用 ASCII 显式边界，并只接受小哲电商真实使用的 SO 订单号格式，避免误抓 SKU 或订单号尾段。
-    match = re.search(r"(?<![A-Za-z0-9_-])SO\d{12,}-[A-Za-z0-9]+(?![A-Za-z0-9_-])", user_message)
+    """从用户消息里提取订单号，缺失时让上层进入澄清或记忆消歧。"""
+    match = re.search(r"\b(?:SO[A-Za-z0-9_-]{6,}|[A-Za-z0-9][A-Za-z0-9_-]{5,})\b", user_message)
     return match.group(0) if match else None
 
 def classify_intent(user_message: str) -> Intent:
-    """识别本轮客服意图。"""
+    """用轻量规则识别本轮意图，避免高风险动作直接进入普通回答。"""
     if any(term in user_message for term in ["退货", "寄回", "7天无理由"]):
         return "return_request"
     if any(term in user_message for term in ["退款", "退钱", "取消订单", "直接给我退"]):

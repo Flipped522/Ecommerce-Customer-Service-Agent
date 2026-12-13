@@ -1,4 +1,4 @@
-"""第 28 课后端入口。"""
+"""第 29 课后端入口。"""
 
 from __future__ import annotations
 
@@ -8,29 +8,8 @@ from course_runtime.course_logging import configure_course_logging, course_acces
 configure_course_logging(Path(__file__).resolve().parent)
 
 import uvicorn
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
-from agents.customer_service_agent import Lesson28Agent
-from api.routes import create_router
-
-
-def create_app() -> FastAPI:
-    """创建 FastAPI 应用并挂载第 28 课路由。"""
-    app = FastAPI(title="Lesson 28 Xiaozhe Agent Unshipped Refund Workflow")
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    app.include_router(create_router(agent.chat))
-    return app
-
-
-agent = Lesson28Agent()
-app = create_app()
+from api.routes import app
 
 
 if __name__ == "__main__":

@@ -1,40 +1,47 @@
-"""第 28 课：FastAPI 路由层。HTTP 边界只负责转发，不承载 Agent 决策。"""
+"""FastAPI 路由层。路由只负责调用 Agent，并返回课程契约响应。"""
 
 from __future__ import annotations
 
-import inspect
-from typing import Any, Callable
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
 
-from fastapi import APIRouter
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
-from api.schemas import ChatRequest, ChatResponse
+from api.schemas import *
 from config.settings import load_agent_capabilities
+from agents.customer_service_agent import Lesson29Agent
 
+app = FastAPI(title="Lesson 29 Xiaozhe Agent Received Return Workflow")
 
-def create_router(chat_handler: Callable[[ChatRequest], Any]) -> APIRouter:
-    """创建课程 HTTP 路由。"""
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-    router = APIRouter()
+agent = Lesson29Agent()
 
-    @router.get("/health")
-    def health() -> dict[str, str]:
-        """返回当前课程健康状态。"""
+@app.get("/capabilities")
+def capabilities() -> dict[str, Any]:
+    """返回当前课程开放和关闭的能力边界。"""
+    return load_agent_capabilities()
 
-        return {"status": "ok", "lesson": '28'}
+@app.get("/health")
+def health() -> dict[str, str]:
+    """提供课程快照的最小健康检查。"""
+    return {"status": "ok", "lesson": "29"}
 
-    @router.get("/capabilities")
-    def capabilities() -> dict[str, Any]:
-        """返回当前课程能力开关。"""
-
-        return load_agent_capabilities()
-
-    @router.post("/chat", response_model=ChatResponse)
-    async def chat(request: ChatRequest) -> ChatResponse:
-        """处理聊天请求并交给 Agent 编排。"""
-
-        result = chat_handler(request)
-        if inspect.isawaitable(result):
-            return await result
-        return result
-
-    return router
+@app.post("/chat")
+def chat(request: ChatRequest) -> ChatResponse:
+    """处理一次 /chat 请求，并返回课程约定的公开响应结构。"""
+    return agent.chat(request)

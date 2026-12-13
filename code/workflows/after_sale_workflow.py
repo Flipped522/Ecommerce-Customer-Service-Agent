@@ -1,11 +1,20 @@
-"""第 28 课：售后工作流层。LangGraph 风格节点顺序在这里固定。"""
+"""售后工作流层。用显式节点固定高风险售后流程顺序。"""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
 
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from langgraph.graph import END, StateGraph
 from course_runtime.course_logging import log_course_event
+from pydantic import BaseModel, Field
 
 from api.schemas import *
 from tools.runtime_context import runtime_context
@@ -13,9 +22,7 @@ from tools.planning import classify_intent, extract_order_id
 from tools.tool_runtime import load_order, load_logistics, make_tool_call
 from policies.after_sale_policy import retrieve_policy, assess_refund_boundary
 
-
 class AfterSaleWorkflowState(TypedDict, total=False):
-    """AfterSaleWorkflowState 承载本课逐步长出的 Agent 模块能力。"""
     session_id: str
     runtime_user_id: str
     runtime_context: dict[str, Any]
@@ -35,22 +42,22 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     answer: str
 
 class AfterSaleWorkflow:
-    """第 28 课的未发货退款 StateGraph。
+    """第 29 课的未发货退款 + 签收后退货 StateGraph。
 
-    课程重点：这一版只把未发货退款路径跑细。签收后退货、HITL 审批和恢复
-    都还没有开放，避免把后面课程的能力提前塞进来。
+    课程重点：签收后退货不是“已签收就能退”，还要看签收时间、商品属性、
+    用户原因和政策依据。HITL 审批和恢复仍然不在这一课开放。
     """
 
     def __init__(self) -> None:
-        """初始化课程对象需要的协作模块，让 main.py 保持薄入口。"""
+        """初始化本模块对象需要的协作依赖，保持入口层只负责编排。"""
         self.graph = self._build_graph()
 
     def run(self, request: ChatRequest) -> AfterSaleWorkflowState:
-        """为本轮请求初始化工作流状态，并交给 LangGraph 固定节点执行。"""
+        """初始化本轮工作流状态，并交给固定节点执行。"""
         order_id = extract_order_id(request.user_message)
         intent = classify_intent(request.user_message)
         action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        workflow_id = "wf-lesson28-{0}-{1}".format(request.session_id, order_id or "missing")
+        workflow_id = "wf-lesson29-{0}-{1}".format(request.session_id, order_id or "missing")
         initial_state: AfterSaleWorkflowState = {
             "session_id": request.session_id,
             "runtime_user_id": request.runtime_user_id,
@@ -73,7 +80,7 @@ class AfterSaleWorkflow:
         return self.graph.invoke(initial_state)
 
     def _build_graph(self):
-        """注册售后 StateGraph 节点和条件边，让流程顺序由代码固定。"""
+        """注册 LangGraph 节点和条件边，让售后流程顺序由代码固定。"""
         graph = StateGraph(AfterSaleWorkflowState)
         graph.add_node("classify_after_sale_intent", self._classify_after_sale_intent)
         graph.add_node("load_order", self._load_order)
@@ -99,16 +106,18 @@ class AfterSaleWorkflow:
         return graph.compile()
 
     def _classify_after_sale_intent(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """把用户售后诉求映射成工作流类型，决定是否继续进入节点流。"""
+        """把用户售后诉求映射成工作流类型。"""
         workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
         if state["action_type"] == "refund":
             workflow_type = "unshipped_refund"
+        elif state["action_type"] == "return":
+            workflow_type = "received_return"
         else:
             workflow_type = "unknown"
         return self._complete(state, "classify_after_sale_intent", {"workflow_type": workflow_type})
 
     def _load_order(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """读取并校验订单事实；归属或事实失败时立刻停在人工边界。"""
+        """工作流节点：读取订单事实，不满足归属时停止。"""
         order, order_call = load_order(str(state["order_id"]), state["runtime_user_id"], state.get("runtime_context") or {})
         updates: dict[str, Any] = {"order": order, "tool_calls": [*state["tool_calls"], order_call]}
         if order is None:
@@ -122,14 +131,14 @@ class AfterSaleWorkflow:
         return self._complete(state, "load_order", updates)
 
     def _load_logistics(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """读取物流状态，给后续资格判断提供发货和签收证据。"""
+        """工作流节点：读取物流状态，补齐资格判断证据。"""
         order = state["order"]
         if order is None:
             return self._complete(state, "load_logistics")
         return self._complete(state, "load_logistics", {"tool_calls": [*state["tool_calls"], load_logistics(order, state["runtime_user_id"])]})
 
     def _retrieve_policy(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """检索售后政策依据，让资格判断有可引用的规则来源。"""
+        """工作流节点：读取售后政策依据。"""
         citations, policy_call = retrieve_policy(state["action_type"])
         return self._complete(
             state,
@@ -138,7 +147,7 @@ class AfterSaleWorkflow:
         )
 
     def _check_eligibility(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """把订单、物流和政策证据收口为高风险资格判断。"""
+        """工作流节点：把事实和政策收口为资格判断。"""
         assessment = assess_refund_boundary(state.get("order"), state["citations"], state["action_type"])
         tool_call = make_tool_call(
             "check_after_sale_boundary",
@@ -154,7 +163,7 @@ class AfterSaleWorkflow:
         return self._complete(state, "check_eligibility", {"assessment": assessment, "tool_calls": [*state["tool_calls"], tool_call]})
 
     def _stop_before_submission(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
-        """在提交申请或审批前停止流程，公开当前边界和下一步建议。"""
+        """工作流节点：在提交、审批或恢复前公开边界并停止。"""
         assessment = state.get("assessment")
         if assessment is None:
             assessment = HighRiskAssessment(
@@ -165,12 +174,19 @@ class AfterSaleWorkflow:
                 needs_human_approval=True,
                 evidence_checklist=[],
                 policy_basis=[],
-                reasons=["本课只开放未发货退款路径；缺少订单号或遇到签收后退货时，流程停在边界说明。"],
+                reasons=["当前版本支持未发货退款和签收后退货；缺少订单号或售后类型不明确时，流程停在边界说明。"],
                 blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
             )
         status: Literal["completed", "blocked"] = "blocked" if assessment.eligibility_status in {"blocked", "needs_clarification"} else "completed"
-        if state.get("workflow_type") != "unshipped_refund":
-            answer = "这一课只处理未发货退款。签收后退货需要看签收时间、商品和原因，会在下一课进入单独流程。"
+        if state.get("workflow_type") == "received_return" and assessment.eligibility_status == "eligible_for_application":
+            answer = (
+                "订单 {0} 已完成签收时间、商品可退属性、退货原因和政策依据检查，"
+                "只判断为可以准备退货申请。当前还不是退货成功，也没有人工批准。"
+            ).format(state.get("order_id"))
+        elif state.get("workflow_type") == "received_return":
+            answer = "订单 {0} 不满足签收后退货条件：{1}".format(state.get("order_id"), assessment.reasons[0])
+        elif state.get("workflow_type") != "unshipped_refund":
+            answer = "请先说明订单号和售后类型。高风险售后必须进入固定流程后才能继续。"
         elif assessment.eligibility_status == "eligible_for_application":
             answer = (
                 "订单 {0} 已支付、未出库、未发货，符合发起未发货退款申请的基础条件。"
@@ -178,7 +194,12 @@ class AfterSaleWorkflow:
             ).format(state.get("order_id"))
         else:
             answer = "订单 {0} 不满足未发货退款条件：{1}".format(state.get("order_id"), assessment.reasons[0])
-        pending_action = "prepare_refund_application" if assessment.eligibility_status == "eligible_for_application" else "explain_boundary"
+        if assessment.eligibility_status == "eligible_for_application" and state.get("workflow_type") == "received_return":
+            pending_action = "prepare_return_application"
+        elif assessment.eligibility_status == "eligible_for_application":
+            pending_action = "prepare_refund_application"
+        else:
+            pending_action = "explain_boundary"
         return self._complete(
             state,
             "stop_before_submission",
@@ -192,22 +213,22 @@ class AfterSaleWorkflow:
 
     @staticmethod
     def _route_after_classify(state: AfterSaleWorkflowState) -> str:
-        """根据分类结果决定继续查订单还是停在澄清边界。"""
-        if state.get("order_id") and state.get("workflow_type") == "unshipped_refund":
+        """根据意图和订单号决定继续查订单还是停止澄清。"""
+        if state.get("order_id") and state.get("workflow_type") in {"unshipped_refund", "received_return"}:
             return "load_order"
         return "stop_before_submission"
 
     @staticmethod
     def _route_after_order(state: AfterSaleWorkflowState) -> str:
-        """根据订单事实是否存在决定继续查物流还是停止流程。"""
+        """根据订单事实是否存在决定继续查物流还是停止。"""
         if state.get("order") is None:
             return "stop_before_submission"
         return "load_logistics"
 
     @staticmethod
     def _complete(state: AfterSaleWorkflowState, node: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
-        """统一追加节点历史和当前节点，保证 workflow 状态可追踪。"""
-        log_course_event("WORKFLOW_NODE", "未发货退款节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"))
+        """统一写入当前节点和节点历史，保持 workflow 可观察。"""
+        log_course_event("WORKFLOW_NODE", "退款/退货节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"))
         return {
             **(updates or {}),
             "current_node": node,

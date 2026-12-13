@@ -1,30 +1,26 @@
-"""第 28 课：工具执行层。这里真正读取业务事实并构造受控工具调用记录。"""
+"""工具执行与工具调用记录。所有业务事实都要留下可观察的 ToolCallRecord。"""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
 from api.schemas import *
-from tools.contracts import *
-from tools.runtime_context import *
 from integrations.ecommerce_client import *
-
-
-def logistics_status_from_order(order: dict[str, Any], logistics: dict[str, Any] | None = None) -> str:
-    """从订单状态推导物流状态。"""
-    if isinstance(logistics, dict) and logistics.get("status"):
-        return str(logistics.get("status"))
-    fulfillment = fulfillment_status(order).upper()
-    if fulfillment in {"PENDING_SHIPMENT", "NOT_SHIPPED", "UNSHIPPED"}:
-        return "NOT_SHIPPED"
-    if fulfillment in {"SHIPPED", "IN_TRANSIT"}:
-        return "IN_TRANSIT"
-    if fulfillment in {"DELIVERED", "SIGNED"}:
-        return "SIGNED"
-    return fulfillment or "UNKNOWN"
+from tools.runtime_context import *
 
 def make_tool_call(tool_name: str, arguments: dict[str, Any], reason: str, summary: str, facts: dict[str, Any]) -> ToolCallRecord:
-    """构造可观察的工具调用记录。"""
+    """构造公开 ToolCallRecord，让工具事实和观察结果可追踪。"""
     return ToolCallRecord(
         action=ToolAction(tool_name=tool_name, arguments=arguments, reason=reason),
         observation=Observation(
@@ -37,7 +33,7 @@ def make_tool_call(tool_name: str, arguments: dict[str, Any], reason: str, summa
     )
 
 def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, ToolCallRecord]:
-    """读取并校验当前用户订单。"""
+    """读取并校验订单事实，失败时返回安全的工具观察记录。"""
     order = find_context_order(context or {}, order_id)
     if order is None:
         order, allowed = order_fact_from_ecommerce(order_id, runtime_user_id)
@@ -74,7 +70,7 @@ def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | No
     )
 
 def load_logistics(order: dict[str, Any], runtime_user_id: str) -> ToolCallRecord:
-    """读取订单物流事实。"""
+    """读取物流事实，并写入可观察的工具调用结果。"""
     logistics = logistics_fact_from_ecommerce(order_no(order), runtime_user_id)
     status = logistics_status_from_order(order, logistics)
     return make_tool_call(
