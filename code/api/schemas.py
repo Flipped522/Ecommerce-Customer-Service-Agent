@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 ReasoningView = Literal["default", "off", "summary", "teaching"]
 
-Intent = Literal["general_chat", "refund_request", "return_request", "unknown"]
+Intent = Literal["general_chat", "order_query", "product_query", "refund_request", "return_request", "unknown"]
 
 RiskLevel = Literal["low", "medium", "high"]
 
@@ -112,6 +112,21 @@ class ChatResumeResponse(BaseModel):
     business_recheck: dict[str, Any]
     session_state: dict[str, Any]
 
+class MemoryDecision(BaseModel):
+    key: str
+    value: Any | None = None
+    accepted: bool
+    reason: str
+    ttl: str | None = None
+
+class SessionMemorySnapshot(BaseModel):
+    last_order_id: str | None = None
+    last_product_name: str | None = None
+    recent_intent: Intent | None = None
+    low_risk_preferences: dict[str, str] = Field(default_factory=dict)
+    excluded_items: list[str] = Field(default_factory=list)
+    ttl_policy: str = "只在当前用户的当前 session 内保留；不跨用户复用，也不写长期用户画像。"
+
 class ChatResponse(BaseModel):
     session_id: str
     answer: str
@@ -121,6 +136,8 @@ class ChatResponse(BaseModel):
     after_sale_assessment: HighRiskAssessment | None = None
     workflow: WorkflowSummary | None = None
     approval: ApprovalRequest | None = None
+    memory_update: list[MemoryDecision]
+    memory_snapshot: SessionMemorySnapshot
     next_action: NextAction
     risk_level: RiskLevel
     needs_human_approval: bool

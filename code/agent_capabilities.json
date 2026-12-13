@@ -1,14 +1,14 @@
 {
   "schema_version": "agent_capabilities_v1",
   "lesson": {
-    "id": "lesson-31-resume-checkpoint-idempotency",
-    "number": 31,
-    "title": "审批恢复不能乱接，更不能重复提交｜Resume、Checkpoint 与幂等",
-    "summary": "当前版本基于真实订单事实开放 /chat/resume，用 workflow_id、resume_token、checkpoint、冻结字段复核和幂等键保护人工审批恢复。"
+    "id": "lesson-32-session-memory",
+    "number": 32,
+    "title": "用户问“刚才那个订单”，但不是每句话都值得记｜Session Memory",
+    "summary": "当前版本加入 Session Memory，只保存最近订单、最近商品、最近意图和低风险偏好；第 31 课的 HITL Resume 继续保留，记忆不能覆盖审批边界。"
   },
   "agent": {
     "name": "小哲电商客服 Agent",
-    "version": "lesson-31-resume-checkpoint-idempotency"
+    "version": "lesson-32-session-memory"
   },
   "endpoints": {
     "health": true,
@@ -20,28 +20,18 @@
   "features": {
     "chat": true,
     "runtime_context": true,
-    "reasoning_summary": true,
-    "structured_intent": true,
-    "realtime_business_facts": true,
     "tool_calls": true,
     "tool_observation": true,
-    "citations": true,
-    "risk_level": true,
-    "needs_human_approval": true,
-    "high_risk_action_boundary": true,
-    "after_sale_assessment": true,
     "workflow": true,
-    "langgraph_stategraph": true,
-    "unshipped_refund_workflow": true,
-    "received_return_workflow": true,
     "human_approval": true,
-    "hitl_pending_approval": true,
     "chat_resume": true,
-    "checkpoint": true,
-    "frozen_fields": true,
-    "business_fact_recheck": true,
-    "idempotency": true,
-    "memory": false,
+    "memory": true,
+    "session_memory": true,
+    "memory_write_policy": true,
+    "memory_exclusion": true,
+    "context_builder": false,
+    "context_compression": false,
+    "prompt_injection_defense": false,
     "trace": false,
     "evaluation": false,
     "cost_summary": false,
@@ -49,9 +39,11 @@
     "grounded_model_answer": true
   },
   "disabled_reasons": {
-    "memory": "多轮记忆和上下文污染要到第八幕再处理。",
-    "trace": "当前只返回公开 workflow 和恢复结果，不开放完整 Trace 查询接口。",
-    "evaluation": "当前没有完整 Evaluation 平台。",
-    "cost_summary": "成本治理不属于第七幕。"
+    "context_builder": "上下文来源编排和冲突处理在第 34 课展开。",
+    "context_compression": "上下文压缩和 Sliding Window 在第 35 课展开。",
+    "prompt_injection_defense": "外部文本隔离和注入防护在第 36 课展开。",
+    "trace": "完整 Trace 属于第九幕。",
+    "evaluation": "完整 Evaluation 属于第九幕。",
+    "cost_summary": "成本治理不属于第八幕。"
   }
 }

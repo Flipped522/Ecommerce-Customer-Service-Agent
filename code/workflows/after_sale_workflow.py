@@ -13,13 +13,12 @@ import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.graph import END, StateGraph
-from course_runtime.course_logging import log_course_event
 from pydantic import BaseModel, Field
 
 from api.schemas import *
 from tools.runtime_context import runtime_context
 from tools.planning import classify_intent, extract_order_id
-from tools.tool_runtime import load_order, load_logistics, make_tool_call
+from tools.tool_runtime import build_logistics_call, load_owned_order, make_tool_call
 from policies.after_sale_policy import retrieve_policy, assess_refund_boundary
 from approvals.hitl import build_approval_request
 from state.checkpoints import build_idempotency_key, build_resume_token, freeze_workflow_fields, save_checkpoint
@@ -48,7 +47,7 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     answer: str
 
 class AfterSaleWorkflow:
-    """第 31 课的可恢复 HITL workflow。
+    """第 32 课继续沿用的可恢复 HITL workflow。
 
     课程重点：暂停审批时保存公开 checkpoint，恢复时用 workflow_id、
     resume_token、冻结字段和业务事实二次校验来防止乱接、漂移和重复提交。
@@ -63,7 +62,7 @@ class AfterSaleWorkflow:
         order_id = extract_order_id(request.user_message)
         intent = classify_intent(request.user_message)
         action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        workflow_id = "wf-lesson31-{0}-{1}".format(request.session_id, order_id or "missing")
+        workflow_id = "wf-lesson32-{0}-{1}".format(request.session_id, order_id or "missing")
         initial_state: AfterSaleWorkflowState = {
             "session_id": request.session_id,
             "runtime_user_id": request.runtime_user_id,
@@ -128,7 +127,7 @@ class AfterSaleWorkflow:
 
     def _load_order(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
         """工作流节点：读取订单事实，不满足归属时停止。"""
-        order, order_call = load_order(
+        order, order_call = load_owned_order(
             str(state["order_id"]),
             state["runtime_user_id"],
             state.get("runtime_context") or {},
@@ -149,7 +148,7 @@ class AfterSaleWorkflow:
         order = state["order"]
         if order is None:
             return self._complete(state, "load_logistics")
-        return self._complete(state, "load_logistics", {"tool_calls": [*state["tool_calls"], load_logistics(order, state["runtime_user_id"])]})
+        return self._complete(state, "load_logistics", {"tool_calls": [*state["tool_calls"], build_logistics_call(order, state["runtime_user_id"])]})
 
     def _retrieve_policy(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
         """工作流节点：读取售后政策依据。"""
@@ -271,7 +270,6 @@ class AfterSaleWorkflow:
     @staticmethod
     def _complete(state: AfterSaleWorkflowState, node: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
         """统一写入当前节点和节点历史，保持 workflow 可观察。"""
-        log_course_event("WORKFLOW_NODE", "可恢复工作流节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"), checkpoint_saved=bool((updates or {}).get("resume_token")))
         return {
             **(updates or {}),
             "current_node": node,

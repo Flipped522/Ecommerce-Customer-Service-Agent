@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 31 版 · 审批恢复、检查点与幂等**。未发货退款和签收后退货在人工审批前保存检查点。主管批准后，系统重新核对订单和物流，并对同一业务操作的重试返回原申请编号。
+当前为**第 32 版 · 短期会话记忆（Session Memory）**。用户查过一次订单后，可以直接追问“刚才那个订单现在到哪了？”。Agent 从当前会话取回订单号，再查订单和物流。退款与退货继续走人工审批、检查点恢复和幂等提交。
 
-[第 31 版核心代码](#v31) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 32 版核心代码](#v32) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1197,9 +1197,9 @@ else:
 
 #### 核心代码
 
-**1. 暂停并保存。** [售后工作流](code/workflows/after_sale_workflow.py#L179) 在退款或退货资格通过后创建审批单，生成恢复令牌和幂等键。[保存检查点](code/state/checkpoints.py#L39) 时记录审批单、节点历史和[冻结字段](code/state/checkpoints.py#L23)。本轮图执行结束，后续请求通过检查点取回业务状态。
+**1. 暂停并保存。** [售后工作流](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/workflows/after_sale_workflow.py#L179) 在退款或退货资格通过后创建审批单，生成恢复令牌和幂等键。[保存检查点](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L39) 时记录审批单、节点历史和[冻结字段](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L23)。本轮图执行结束，后续请求通过检查点取回业务状态。
 
-**2. 找到原审批。** [POST /chat/resume](code/api/routes.py#L39) 接收 [ChatResumeRequest](code/api/schemas.py#L88)，由 [Lesson31Agent.resume](code/agents/customer_service_agent.py#L107) 调用 [resume_from_checkpoint](code/state/checkpoints.py#L184)。查找记录的关键语句如下。
+**2. 找到原审批。** [POST /chat/resume](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/api/routes.py#L39) 接收 [ChatResumeRequest](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/api/schemas.py#L88)，由 [Lesson31Agent.resume](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/agents/customer_service_agent.py#L107) 调用 [resume_from_checkpoint](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L184)。查找记录的关键语句如下。
 
 ```python
 checkpoint = CHECKPOINTS.get((request.session_id, request.workflow_id))
@@ -1207,9 +1207,9 @@ checkpoint = CHECKPOINTS.get((request.session_id, request.workflow_id))
 
 找不到记录、`resume_token` 不匹配或 `reviewer_role` 不等于 `after_sale_manager` 时，恢复被拦截。拒绝会返回 `rejected`，要求补充信息会返回 `paused`。这两种决定都不会提交申请。
 
-**3. 批准前重新查单。** [business_order_snapshot](code/integrations/ecommerce_client.py) 从电商后端读取订单和物流。[业务复核](code/state/checkpoints.py#L66) 对照用户、订单状态、支付状态、物流状态和金额。订单查不到或任一字段变化时返回 `blocked`。有差异时可查 `business_recheck.mismatches` 中的原值和现值。
+**3. 批准前重新查单。** [business_order_snapshot](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/integrations/ecommerce_client.py) 从电商后端读取订单和物流。[业务复核](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L66) 对照用户、订单状态、支付状态、物流状态和金额。订单查不到或任一字段变化时返回 `blocked`。有差异时可查 `business_recheck.mismatches` 中的原值和现值。
 
-**4. 复用已有申请。** [幂等键](code/state/checkpoints.py#L19) 由工作流编号、操作类型和订单号组成。[提交函数](code/state/checkpoints.py#L96) 在复核通过后先查已有记录。
+**4. 复用已有申请。** [幂等键](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L19) 由工作流编号、操作类型和订单号组成。[提交函数](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/956dece70a25b4281acf0c510d514910a3d496f9/code/state/checkpoints.py#L96) 在复核通过后先查已有记录。
 
 ```python
 idempotency_key = checkpoint["idempotency_key"]
@@ -1221,6 +1221,44 @@ if idempotency_key in SUBMITTED_ACTIONS:
 
 > **演示范围**　检查点和提交记录都保存在进程内存中，重启后清空，多进程之间不共享。字典查写没有并发事务保护。恢复令牌由编号拼接，角色来自请求字段，生产系统还需独立验证身份与权限。
 
+
+<a id="v32"></a>
+
+### 第 32 版 · 短期会话记忆（Session Memory）
+
+第一轮用户给出订单号，第二轮只说“刚才那个”。两轮之间需要保留的是订单号。物流可能随时变化，所以追问时会再次调用订单工具。
+
+#### 核心代码
+
+**1. 读取当前用户的记忆。** [SessionMemoryStore.get](code/memory/session_memory.py#L59) 用 `session_id` 查找[记忆快照](code/api/schemas.py#L122)。首次访问或 `runtime_user_id` 改变时，在同一把锁内重建快照并登记所属用户。数据只在当前进程中保存，重启后清空。
+
+**2. 找出本轮要查的订单。** [意图与参数提取](code/tools/planning.py#L26) 先从消息中寻找订单号。[Lesson32Agent.chat](code/agents/customer_service_agent.py#L33) 保留用户明确提供的值，只在缺少订单号且命中追问词时读取记忆。
+
+```python
+explicit_order_id = extract_order_id(request.user_message)
+resolved_order_id = explicit_order_id
+memory_used = False
+
+if resolved_order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
+    resolved_order_id = memory.last_order_id
+    memory_used = resolved_order_id is not None
+```
+
+**3. 查单后决定是否写入。** [load_owned_order](code/tools/tool_runtime.py#L35) 先查本轮上下文中的订单，未找到时访问电商服务。归属不匹配时返回空结果。当前实现允许缺少归属字段的订单通过判断，接入时应确保上游可信且提供用户标识。
+
+```python
+memory_update = self.memory_store.update(
+    memory=memory,
+    intent=intent,
+    user_message=request.user_message,
+    owned_order=order if explicit_order_id else None,
+    product_name=product_name,
+)
+```
+
+[写入策略](code/memory/session_memory.py#L70) 只用本轮明确提供且查询通过的订单更新 `last_order_id`。追问可以复用订单号，无需重复写入。最近商品、意图和颜色偏好分别更新。命中手机号或审批声明等规则时，`excluded_items` 记录类别，`memory_update` 给出拒绝原因。
+
+**4. 区分记忆与审批。** [售后分支](code/agents/customer_service_agent.py#L61) 拦截聊天中的审批声明，退款和退货仍使用原始请求进入工作流。记忆不能替代审批令牌或覆盖检查点中的冻结字段。
 
 ## 本地运行
 
@@ -1247,7 +1285,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"31"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"32"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1256,11 +1294,35 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用张三（`U1001`）的演示订单。第 31 版使用正则单词边界提取订单号，请在订单号和中文之间留一个空格。
+### 在同一会话追问物流
+
+在 [API 文档](http://localhost:8000/docs) 打开 `POST /chat`，使用张三（`U1001`）的示例订单。订单号与中文之间保留空格，便于正则表达式识别边界。
 
 ```json
 {
-  "session_id": "return-demo-31",
+  "session_id": "memory-demo-32",
+  "runtime_user_id": "U1001",
+  "user_message": "帮我看 SO20260602103000009-a1000009 物流"
+}
+```
+
+第一轮确认 `memory_update` 中的 `last_order_id` 被接受。保持两个 ID 不变，只把 `user_message` 换成“刚才那个订单现在到哪了？”再发送一次。
+
+| 观察位置 | 第一轮 | 第二轮 |
+| --- | --- | --- |
+| `tool_calls[].action.arguments.order_id` | 消息中的订单号 | 同一个订单号 |
+| `memory_update` | 包含最近订单写入决策 | 更新最近意图，不重复写入订单号 |
+| `memory_snapshot.last_order_id` | 保存已查到的订单号 | 仍为原订单号 |
+
+换一个全新的 `session_id` 直接发送第二句，预期 `next_action` 为 `ask_clarification`。若首次查询未写入，先核对工具记录里的 `observation.facts.found` 和 `owner_matched`。
+
+### 检查退货与人工审批
+
+在同一接口发送以下请求。
+
+```json
+{
+  "session_id": "return-demo-32",
   "runtime_user_id": "U1001",
   "user_message": "SO20260603110000010-a1000010 已签收，七天无理由退货"
 }
@@ -1329,17 +1391,18 @@ $approval = @{
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson31Agent 聊天与审批恢复编排
+├── agents/                    # Lesson32Agent 订单追问、聊天与审批恢复
 ├── approvals/                 # 创建待审批单，识别聊天中的审批声明
 ├── api/                       # HTTP 路由、请求响应、ChatResumeRequest 与 ChatResumeResponse
 ├── config/                    # 环境变量、能力清单与电商地址
 ├── integrations/              # 电商订单和物流只读客户端
+├── memory/                    # 会话隔离、短期偏好、订单记忆与排除决策
 ├── models/                    # 根据评估结果生成回复
 ├── policies/                  # 售后政策与资格判断，区分退款和签收后退货
 ├── state/                     # 检查点、业务复核与幂等提交
 ├── tools/                     # 订单号提取、签收日期与可退属性读取与工具记录
 ├── workflows/                 # 退款与退货共用的 StateGraph、资格判断与待审批状态
-├── agent_capabilities.json    # 第 31 版能力声明
+├── agent_capabilities.json    # 第 32 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```

@@ -20,7 +20,6 @@ CAPABILITIES_PATH = Path(__file__).resolve().parents[1] / "agent_capabilities.js
 DEFAULT_COURSE_ENV_PATH = Path(__file__).resolve().parents[2] / "course.env"
 
 DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"
-
 TODAY = date(2026, 6, 7)
 
 def load_course_env() -> Path | None:

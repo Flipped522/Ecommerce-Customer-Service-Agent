@@ -32,18 +32,19 @@ def make_tool_call(tool_name: str, arguments: dict[str, Any], reason: str, summa
         ),
     )
 
-def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, ToolCallRecord]:
-    """读取并校验订单事实，失败时返回安全的工具观察记录。"""
-    order = find_context_order(context or {}, order_id)
+def load_owned_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, ToolCallRecord]:
+    """读取当前用户拥有的订单，未通过归属校验时不写入记忆。"""
+    order = find_context_order(context, order_id)
     if order is None:
         order, allowed = order_fact_from_ecommerce(order_id, runtime_user_id)
     else:
-        allowed = True
+        owner = order_user_id(order)
+        allowed = not owner or owner == runtime_user_id
     if order is None:
         return None, make_tool_call(
             "get_order_detail",
             {"order_id": order_id},
-            "高风险售后必须先查订单事实。",
+            "只有查到可信订单事实，Memory 才能记最近订单。",
             "没有查到该订单。",
             {"order_id": order_id, "found": False},
         )
@@ -51,32 +52,35 @@ def load_order(order_id: str, runtime_user_id: str, context: dict[str, Any] | No
         return None, make_tool_call(
             "get_order_detail",
             {"order_id": order_id},
-            "高风险售后必须绑定当前登录用户。",
-            f"{order_id} 不属于当前登录用户，不能继续处理。",
+            "最近订单必须属于当前登录用户，不能把越权订单写进记忆。",
+            f"{order_id} 不属于当前登录用户。",
             {"order_id": order_id, "found": True, "owner_matched": False},
         )
     return order, make_tool_call(
         "get_order_detail",
         {"order_id": order_id},
-        "退款资格先看订单状态和支付状态。",
-        f"{order_id} 履约状态 {fulfillment_status(order)}，支付状态 {payment_status(order)}。",
+        "把被业务系统确认过的订单作为短期会话记忆。",
+        f"{order_id} 当前订单状态 {order_status(order)}，物流状态 {logistics_status_from_order(order, logistics_fact_from_ecommerce(order_id, runtime_user_id))}。",
         {
             "order_id": order_id,
-            "order_status": fulfillment_status(order),
-            "payment_status": payment_status(order),
-            "fulfillment_status": fulfillment_status(order),
+            "found": True,
             "owner_matched": True,
+            "order_status": order_status(order),
+            "logistics_status": logistics_status_from_order(order),
         },
     )
 
-def load_logistics(order: dict[str, Any], runtime_user_id: str) -> ToolCallRecord:
-    """读取物流事实，并写入可观察的工具调用结果。"""
-    logistics = logistics_fact_from_ecommerce(order_no(order), runtime_user_id)
-    status = logistics_status_from_order(order, logistics)
+def build_logistics_call(order: dict[str, Any], runtime_user_id: str) -> ToolCallRecord:
+    """补充物流事实，不把原始物流详情写入公开响应。"""
+    order_id = order_no(order)
+    logistics = logistics_fact_from_ecommerce(order_id, runtime_user_id)
     return make_tool_call(
         "get_order_logistics",
-        {"order_id": order_no(order)},
-        "退款资格还要看物流是否已经出库、发货或签收。",
-        f"{order_no(order)} 物流状态 {status}。",
-        {"order_id": order_no(order), "logistics_status": status, "signed_date": signed_date(order)},
+        {"order_id": order_id},
+        "售后 workflow 需要物流状态作为资格判断证据。",
+        f"{order_id} 当前物流状态 {logistics_status_from_order(order, logistics)}。",
+        {
+            "order_id": order_id,
+            "logistics_status": logistics_status_from_order(order, logistics),
+        },
     )

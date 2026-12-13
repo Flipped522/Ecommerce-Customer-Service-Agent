@@ -46,7 +46,7 @@ def ecommerce_get(
         return None
     return payload.get("data")
 
-def order_fact_from_ecommerce(target_order_no: str, current_user_id: str | None = None) -> tuple[dict[str, Any] | None, bool]:
+def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> tuple[dict[str, Any] | None, bool]:
     """优先从业务后端读取订单事实，并校验订单归属。"""
     try:
         order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
@@ -55,8 +55,7 @@ def order_fact_from_ecommerce(target_order_no: str, current_user_id: str | None 
     if not isinstance(order, dict):
         return None, True
     owner = order_user_id(order)
-    allowed = True if current_user_id is None else (not owner or owner == current_user_id)
-    return order, allowed
+    return order, not owner or owner == current_user_id
 
 def logistics_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
     """读取订单物流事实，用于售后资格和物流回答。"""
