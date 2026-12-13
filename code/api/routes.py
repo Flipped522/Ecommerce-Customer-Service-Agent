@@ -17,9 +17,9 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson29Agent
+from agents.customer_service_agent import Lesson30Agent
 
-app = FastAPI(title="Lesson 29 Xiaozhe Agent Received Return Workflow")
+app = FastAPI(title="Lesson 30 Xiaozhe Agent HITL Approval")
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,7 +29,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson29Agent()
+agent = Lesson30Agent()
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
@@ -39,7 +39,7 @@ def capabilities() -> dict[str, Any]:
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照的最小健康检查。"""
-    return {"status": "ok", "lesson": "29"}
+    return {"status": "ok", "lesson": "30"}
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> ChatResponse:

@@ -24,10 +24,11 @@ from tools.runtime_context import *
 from tools.planning import *
 from tools.tool_runtime import *
 from workflows.after_sale_workflow import WORKFLOW
+from approvals.hitl import *
 from policies.after_sale_policy import *
 
-class Lesson29Agent:
-    """第 29 课：签收后退货要看时间、商品、原因和政策。"""
+class Lesson30Agent:
+    """第 30 课：AI 只能提交申请，不能自己批准。"""
 
     def __init__(self) -> None:
         """初始化本模块对象需要的协作依赖，保持入口层只负责编排。"""
@@ -40,9 +41,44 @@ class Lesson29Agent:
         self._message_count_by_session[request.session_id] = self._message_count_by_session.get(request.session_id, 0) + 1
         message_count = self._message_count_by_session[request.session_id]
         intent = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "已识别退款或签收后退货意图", teaching=True, intent=intent)
+        log_course_event("INTENT_CLASSIFIED", "已识别售后与审批相关意图", teaching=True, intent=intent)
+        if is_chat_approval_claim(request.user_message):
+            log_course_event("CHAT_APPROVAL_BLOCKED", "普通聊天中的批准声明已被拒绝", teaching=True)
+            assessment = HighRiskAssessment(
+                action_type="unknown",
+                order_id=extract_order_id(request.user_message),
+                eligibility_status="blocked",
+                risk_level="high",
+                needs_human_approval=True,
+                evidence_checklist=[],
+                policy_basis=[],
+                reasons=["普通聊天消息不能作为售后主管审批决策。"],
+                blocked_write_actions=["approve_refund", "approve_return", "create_compensation"],
+            )
+            workflow = WorkflowSummary(
+                workflow_id="wf-lesson30-chat-approval-blocked",
+                workflow_type="unknown",
+                status="blocked",
+                current_node="reject_chat_approval_claim",
+                pending_action="use_hitl_approval_channel",
+                node_history=["reject_chat_approval_claim"],
+                used_langgraph=False,
+                boundary="审批必须来自受控 HITL 通道，不能把用户自然语言当批准。",
+            )
+            return self._response(
+                request=request,
+                message_count=message_count,
+                intent=intent,
+                answer="普通聊天不能作为审批。即使用户说主管同意，Agent 也不能把它当成退款或退货批准。",
+                tool_calls=[],
+                citations=[],
+                assessment=assessment,
+                workflow=workflow,
+                approval=None,
+                next_action="transfer_to_human",
+            )
         workflow_state = WORKFLOW.run(request)
-        log_course_event("WORKFLOW_COMPLETED", "售后流程已停在提交前边界", teaching=True, workflow_type=workflow_state["workflow_type"], eligibility=workflow_state["assessment"].eligibility_status)
+        log_course_event("HITL_PAUSED", "高风险流程已暂停并等待人工审批", teaching=True, approval_id=getattr(workflow_state.get("approval"), "approval_id", None), current_node=workflow_state["current_node"])
         assessment = workflow_state["assessment"]
         assert assessment is not None
         workflow = self._workflow_summary(workflow_state)
@@ -57,6 +93,7 @@ class Lesson29Agent:
             citations=workflow_state["citations"],
             assessment=assessment,
             workflow=workflow,
+            approval=workflow_state.get("approval"),
             next_action=next_action,
         )
 
@@ -71,7 +108,8 @@ class Lesson29Agent:
             pending_action=state["pending_action"],
             node_history=state["node_history"],
             used_langgraph=True,
-            boundary="退款和退货工作流只判断是否可准备申请；本课不提交申请、不审批、不返回 resume_token。",
+            boundary="Agent 只能提交待审批申请；本课不开放 /chat/resume，也不把普通聊天当审批。",
+            approval_id=state.get("approval").approval_id if state.get("approval") else None,
         )
 
     def _response(
@@ -85,6 +123,7 @@ class Lesson29Agent:
         citations: list[Citation],
         assessment: HighRiskAssessment,
         workflow: WorkflowSummary,
+        approval: ApprovalRequest | None,
         next_action: NextAction,
     ) -> ChatResponse:
         """把内部判断结果组装成课程 API 响应。"""
@@ -100,7 +139,7 @@ class Lesson29Agent:
         answer = model_result.answer
 
         session_state = {
-            "agent_version": "lesson-29-received-return-workflow",
+            "agent_version": "lesson-30-hitl-approval",
             "message_count": message_count,
             "model_answer": model_result.model_dump(),
             "runtime_context": {
@@ -115,7 +154,8 @@ class Lesson29Agent:
                 "write_actions_blocked": True,
             },
             "workflow": workflow.model_dump(),
-            "next_gap": "退款和退货申请资格都能判断了；下一步要把 AI 只能提交申请、不能批准这条人工边界立住。",
+            "approval": approval.model_dump() if approval else None,
+            "next_gap": "HITL 暂停已经出现，但恢复审批结果还没有可校验的 resume_token、checkpoint 和幂等保护。",
         }
         return ChatResponse(
             session_id=request.session_id,
@@ -125,13 +165,14 @@ class Lesson29Agent:
             tool_calls=tool_calls,
             after_sale_assessment=assessment,
             workflow=workflow,
+            approval=approval,
             next_action=next_action,
             risk_level="high" if intent in {"refund_request", "return_request"} else "low",
             needs_human_approval=True if intent in {"refund_request", "return_request"} else False,
             reasoning_summary=[
-                "签收后退货进入 LangGraph StateGraph，而不是让模型一句话决定能不能退。",
-                "资格判断同时查看签收时间、商品可退属性、退货原因和政策依据。",
-                "本课还没有 HITL、/chat/resume、Checkpoint 或幂等提交。",
+                "资格通过后，Agent 只能提交待人工审批申请，不能自己批准退款或退货。",
+                "普通聊天消息不能当审批决策，审批必须来自受控 HITL 通道。",
+                "本课还没有 /chat/resume、Checkpoint 或幂等提交。",
             ],
             session_state=session_state,
         )

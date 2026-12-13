@@ -64,11 +64,22 @@ class HighRiskAssessment(BaseModel):
 class WorkflowSummary(BaseModel):
     workflow_id: str
     workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
-    status: Literal["running", "completed", "blocked"]
+    status: Literal["running", "completed", "blocked", "paused"]
     current_node: str
     pending_action: str
     node_history: list[str]
     used_langgraph: bool
+    boundary: str
+    approval_id: str | None = None
+
+class ApprovalRequest(BaseModel):
+    approval_id: str
+    workflow_id: str
+    status: Literal["pending"]
+    required_role: str
+    submitted_by: str
+    risk_summary: str
+    decision_options: list[Literal["approved", "rejected", "needs_more_info"]]
     boundary: str
 
 class ChatResponse(BaseModel):
@@ -79,6 +90,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallRecord]
     after_sale_assessment: HighRiskAssessment | None = None
     workflow: WorkflowSummary | None = None
+    approval: ApprovalRequest | None = None
     next_action: NextAction
     risk_level: RiskLevel
     needs_human_approval: bool

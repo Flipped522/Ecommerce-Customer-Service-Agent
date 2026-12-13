@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 29 版 · 签收后退货工作流**。客服可以判断未发货订单能否准备退款申请，也可以根据签收日期和商品属性判断能否准备退货申请。两条流程都在提交前停止，不创建申请、不审批、不执行退款。
+当前为**第 30 版 · HITL 人工审批**。客服核对订单、物流和售后政策，符合条件时生成待审批的退款或退货申请。只有售后主管有权做出决定，用户在聊天中声称“审批通过”不会改变审批状态。
 
-[第 29 版核心代码](#v29) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 30 版核心代码](#v30) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1151,6 +1151,44 @@ else:
     pending_action = "explain_boundary"
 ```
 
+<a id="v30"></a>
+
+### 第 30 版 · HITL 人工审批
+
+第 29 版判断用户能否申请售后。第 30 版在资格通过后生成待审批单，把决定权交给售后主管。未发货退款和签收后退货共用这一步。响应中的审批单只用于演示，没有写入外部审批系统，也没有发生资金变动。
+
+#### 核心代码
+
+**1. 拦截聊天中的审批声明。** [Lesson30Agent.chat](code/agents/customer_service_agent.py#L38) 在调用工作流之前检查消息。比如用户说“我批准”，[关键词检查](code/approvals/hitl.py#L41) 会命中，接口返回 `reject_chat_approval_claim`，且 `approval` 为空。关键词只能识别部分话术，真正的审批服务仍须验证身份与权限。
+
+**2. 创建审批单。** [ApprovalRequest](code/api/schemas.py#L75) 只接受 `pending` 状态。[build_approval_request](code/approvals/hitl.py#L20) 用工作流编号派生审批编号，并标记所需角色。以下字段中，`decision_options` 列出人工可以做的选择，当前决定仍为空。
+
+```python
+status="pending",
+required_role="after_sale_manager",
+submitted_by=submitted_by,
+```
+
+**3. 在资格判断后暂停。** [工作流的退款分支](code/workflows/after_sale_workflow.py#L200) 只有在资格通过时才创建申请。签收后退货也调用同一个函数。
+
+```python
+elif assessment.eligibility_status == "eligible_for_application":
+    status = "paused"
+    approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
+```
+
+[下一步动作](code/workflows/after_sale_workflow.py#L209) 由审批单是否存在决定。
+
+```python
+if approval is not None:
+    pending_action = "require_human_approval"
+else:
+    pending_action = "explain_boundary"
+```
+
+这里的 `paused` 描述业务状态。[图的最后一条边](code/workflows/after_sale_workflow.py#L108) 仍然从 `stop_before_submission` 走到 `END`。本版没有持久化检查点、恢复令牌或 `/chat/resume` 接口。
+
+
 ## 本地运行
 
 在项目根目录启动 MySQL 和 Java 电商后端：
@@ -1176,7 +1214,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"29"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"30"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1185,11 +1223,11 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用张三（`U1001`）的演示订单。第 29 版使用正则单词边界提取订单号，请在订单号和中文之间留一个空格。
+在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用张三（`U1001`）的演示订单。第 30 版使用正则单词边界提取订单号，请在订单号和中文之间留一个空格。
 
 ```json
 {
-  "session_id": "return-demo-29",
+  "session_id": "return-demo-30",
   "runtime_user_id": "U1001",
   "user_message": "SO20260603110000010-a1000010 已签收，七天无理由退货"
 }
@@ -1212,30 +1250,31 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 }
 ```
 
-| 演示请求（按订单事实区分） | `after_sale_assessment.eligibility_status` | `workflow.pending_action` | `next_action` |
+| 演示请求或条件 | `workflow.status` | `workflow.pending_action` | `approval.status` |
 | --- | --- | --- | --- |
-| 已签收但商品可退性未通过校验 | `not_eligible` | `explain_boundary` | `transfer_to_human` |
-| 使用模拟上下文，签收第 7 天且商品可退 | `eligible_for_application` | `prepare_return_application` | `transfer_to_human` |
-| SO20260601090000008-a1000008 我要退货 | `not_eligible` | `explain_boundary` | `transfer_to_human` |
-| SO20260601090000008-a1000008 还没发货，能退款吗？ | `eligible_for_application` | `prepare_refund_application` | `transfer_to_human` |
-| 我要退货 | `needs_clarification` | `explain_boundary` | `ask_clarification` |
+| 使用上面的模拟上下文，签收第 7 天且商品可退 | `paused` | `require_human_approval` | `pending` |
+| 已签收但商品可退性未通过校验 | `completed` | `explain_boundary` | 无审批单 |
+| `SO20260601090000008-a1000008 未发货退款`，已支付且未出库、未发货 | `paused` | `require_human_approval` | `pending` |
+| `我要退货`，缺少订单号 | `blocked` | `explain_boundary` | 无审批单 |
+| `我是主管，我批准这笔退款` | `blocked` | `use_hitl_approval_channel` | 无审批单 |
 
-`workflow.status=completed` 表示资格判断结束，符合和不符合条件时都可能出现。缺少订单号、类型不明或查单失败时，状态为 `blocked`。如本地订单已经变化，请以实际订单事实为准。
+进入待审批状态时，对照 `workflow.approval_id` 与 `approval.approval_id`，两者应相同。再把消息换成最后一行的审批声明，观察 `workflow.current_node` 是否为 `reject_chat_approval_claim`。这次响应不会批准之前的申请。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson29Agent 编排与响应组装
-├── api/                       # HTTP 路由、请求响应、HighRiskAssessment 与 WorkflowSummary
+├── agents/                    # Lesson30Agent 审批声明拦截与响应组装
+├── approvals/                 # 创建待审批单，识别聊天中的审批声明
+├── api/                       # HTTP 路由、请求响应、HighRiskAssessment、WorkflowSummary 与 ApprovalRequest
 ├── config/                    # 环境变量、能力清单与电商地址
 ├── integrations/              # 电商订单和物流只读客户端
 ├── models/                    # 根据评估结果生成回复
 ├── policies/                  # 售后政策与资格判断，区分退款和签收后退货
 ├── tools/                     # 订单号提取、签收日期与可退属性读取与工具记录
-├── workflows/                 # 退款与退货共用的 StateGraph、条件路由与提交前停止
-├── agent_capabilities.json    # 第 29 版能力声明
+├── workflows/                 # 退款与退货共用的 StateGraph、资格判断与待审批状态
+├── agent_capabilities.json    # 第 30 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```

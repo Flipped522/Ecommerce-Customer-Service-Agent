@@ -21,12 +21,13 @@ from tools.runtime_context import runtime_context
 from tools.planning import classify_intent, extract_order_id
 from tools.tool_runtime import load_order, load_logistics, make_tool_call
 from policies.after_sale_policy import retrieve_policy, assess_refund_boundary
+from approvals.hitl import build_approval_request
 
 class AfterSaleWorkflowState(TypedDict, total=False):
     session_id: str
     runtime_user_id: str
-    runtime_context: dict[str, Any]
     user_message: str
+    runtime_context: dict[str, Any]
     workflow_id: str
     workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
     action_type: Literal["refund", "return", "unknown"]
@@ -35,17 +36,18 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     citations: list[Citation]
     tool_calls: list[ToolCallRecord]
     assessment: HighRiskAssessment | None
-    status: Literal["running", "completed", "blocked"]
+    approval: ApprovalRequest | None
+    status: Literal["running", "completed", "blocked", "paused"]
     current_node: str
     pending_action: str
     node_history: list[str]
     answer: str
 
 class AfterSaleWorkflow:
-    """第 29 课的未发货退款 + 签收后退货 StateGraph。
+    """第 30 课的 HITL 人工审批边界。
 
-    课程重点：签收后退货不是“已签收就能退”，还要看签收时间、商品属性、
-    用户原因和政策依据。HITL 审批和恢复仍然不在这一课开放。
+    课程重点：Agent 可以在资格通过后提交待审批申请，但不能自己批准。
+    普通聊天也不能冒充审批通道，恢复协议要到下一课才出现。
     """
 
     def __init__(self) -> None:
@@ -57,12 +59,12 @@ class AfterSaleWorkflow:
         order_id = extract_order_id(request.user_message)
         intent = classify_intent(request.user_message)
         action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        workflow_id = "wf-lesson29-{0}-{1}".format(request.session_id, order_id or "missing")
+        workflow_id = "wf-lesson30-{0}-{1}".format(request.session_id, order_id or "missing")
         initial_state: AfterSaleWorkflowState = {
             "session_id": request.session_id,
             "runtime_user_id": request.runtime_user_id,
-            "runtime_context": runtime_context(request),
             "user_message": request.user_message,
+            "runtime_context": runtime_context(request),
             "workflow_id": workflow_id,
             "workflow_type": "unknown",
             "action_type": action_type,
@@ -71,6 +73,7 @@ class AfterSaleWorkflow:
             "citations": [],
             "tool_calls": [],
             "assessment": None,
+            "approval": None,
             "status": "running",
             "current_node": "classify_after_sale_intent",
             "pending_action": "run_workflow",
@@ -118,7 +121,11 @@ class AfterSaleWorkflow:
 
     def _load_order(self, state: AfterSaleWorkflowState) -> dict[str, Any]:
         """工作流节点：读取订单事实，不满足归属时停止。"""
-        order, order_call = load_order(str(state["order_id"]), state["runtime_user_id"], state.get("runtime_context") or {})
+        order, order_call = load_order(
+            str(state["order_id"]),
+            state["runtime_user_id"],
+            state.get("runtime_context") or {},
+        )
         updates: dict[str, Any] = {"order": order, "tool_calls": [*state["tool_calls"], order_call]}
         if order is None:
             updates.update(
@@ -174,30 +181,33 @@ class AfterSaleWorkflow:
                 needs_human_approval=True,
                 evidence_checklist=[],
                 policy_basis=[],
-                reasons=["当前版本支持未发货退款和签收后退货；缺少订单号或售后类型不明确时，流程停在边界说明。"],
+                reasons=["当前版本支持未发货退款和签收后退货，资格通过后必须停在人工审批边界；缺少订单号或售后类型不明确时，流程停在边界说明。"],
                 blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
             )
-        status: Literal["completed", "blocked"] = "blocked" if assessment.eligibility_status in {"blocked", "needs_clarification"} else "completed"
+        status: Literal["completed", "blocked", "paused"] = "blocked" if assessment.eligibility_status in {"blocked", "needs_clarification"} else "completed"
+        approval: ApprovalRequest | None = None
         if state.get("workflow_type") == "received_return" and assessment.eligibility_status == "eligible_for_application":
+            status = "paused"
+            approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
             answer = (
                 "订单 {0} 已完成签收时间、商品可退属性、退货原因和政策依据检查，"
-                "只判断为可以准备退货申请。当前还不是退货成功，也没有人工批准。"
+                "已提交待人工审批的退货申请。当前还不是退货成功，也没有人工批准。"
             ).format(state.get("order_id"))
         elif state.get("workflow_type") == "received_return":
             answer = "订单 {0} 不满足签收后退货条件：{1}".format(state.get("order_id"), assessment.reasons[0])
         elif state.get("workflow_type") != "unshipped_refund":
             answer = "请先说明订单号和售后类型。高风险售后必须进入固定流程后才能继续。"
         elif assessment.eligibility_status == "eligible_for_application":
+            status = "paused"
+            approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
             answer = (
                 "订单 {0} 已支付、未出库、未发货，符合发起未发货退款申请的基础条件。"
-                "但这还不是退款成功，也没有提交审批；当前只停在可准备申请的边界。"
+                "已提交待人工审批的退款申请。当前还不是退款成功，也没有人工批准。"
             ).format(state.get("order_id"))
         else:
             answer = "订单 {0} 不满足未发货退款条件：{1}".format(state.get("order_id"), assessment.reasons[0])
-        if assessment.eligibility_status == "eligible_for_application" and state.get("workflow_type") == "received_return":
-            pending_action = "prepare_return_application"
-        elif assessment.eligibility_status == "eligible_for_application":
-            pending_action = "prepare_refund_application"
+        if approval is not None:
+            pending_action = "require_human_approval"
         else:
             pending_action = "explain_boundary"
         return self._complete(
@@ -205,6 +215,7 @@ class AfterSaleWorkflow:
             "stop_before_submission",
             {
                 "assessment": assessment,
+                "approval": approval,
                 "status": status,
                 "pending_action": pending_action,
                 "answer": state.get("answer") or answer,
@@ -228,7 +239,7 @@ class AfterSaleWorkflow:
     @staticmethod
     def _complete(state: AfterSaleWorkflowState, node: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
         """统一写入当前节点和节点历史，保持 workflow 可观察。"""
-        log_course_event("WORKFLOW_NODE", "退款/退货节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"))
+        log_course_event("WORKFLOW_NODE", "HITL 工作流节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"), approval_created=bool((updates or {}).get("approval")))
         return {
             **(updates or {}),
             "current_node": node,
