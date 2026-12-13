@@ -2,33 +2,21 @@
 
 from __future__ import annotations
 
-from course_runtime.course_logging import log_course_event, observe_chat
+from course_runtime.course_logging import log_course_event, observe_chat, observe_operation
 
-import json
-import os
-import re
-from datetime import date
-from pathlib import Path
-from typing import Any, Literal, TypedDict
-
-import httpx
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from langgraph.graph import END, StateGraph
-from pydantic import BaseModel, Field
+from typing import Any
 
 from api.schemas import *
-from config.settings import load_agent_capabilities, load_course_env
+from approvals.hitl import is_chat_approval_claim
+from config.settings import load_course_env
 from models.answer_client import compose_grounded_answer
-from tools.runtime_context import *
-from tools.planning import *
-from tools.tool_runtime import *
-from workflows.after_sale_workflow import WORKFLOW
-from approvals.hitl import *
-from policies.after_sale_policy import *
+from state.checkpoints import resume_from_checkpoint
+from tools.planning import classify_intent, extract_order_id
+from tools.runtime_context import public_runtime_context
+from workflows.after_sale_workflow import WORKFLOW, AfterSaleWorkflowState
 
-class Lesson30Agent:
-    """第 30 课：AI 只能提交申请，不能自己批准。"""
+class Lesson31Agent:
+    """第 31 课：用 resume、checkpoint 和幂等保护审批恢复。"""
 
     def __init__(self) -> None:
         """初始化本模块对象需要的协作依赖，保持入口层只负责编排。"""
@@ -56,7 +44,7 @@ class Lesson30Agent:
                 blocked_write_actions=["approve_refund", "approve_return", "create_compensation"],
             )
             workflow = WorkflowSummary(
-                workflow_id="wf-lesson30-chat-approval-blocked",
+                workflow_id="wf-lesson31-chat-approval-blocked",
                 workflow_type="unknown",
                 status="blocked",
                 current_node="reject_chat_approval_claim",
@@ -78,7 +66,7 @@ class Lesson30Agent:
                 next_action="transfer_to_human",
             )
         workflow_state = WORKFLOW.run(request)
-        log_course_event("HITL_PAUSED", "高风险流程已暂停并等待人工审批", teaching=True, approval_id=getattr(workflow_state.get("approval"), "approval_id", None), current_node=workflow_state["current_node"])
+        log_course_event("CHECKPOINT_READY", "工作流已暂停并保存恢复凭据", teaching=True, workflow_id=workflow_state["workflow_id"], has_resume_token=bool(workflow_state.get("resume_token")))
         assessment = workflow_state["assessment"]
         assert assessment is not None
         workflow = self._workflow_summary(workflow_state)
@@ -108,9 +96,19 @@ class Lesson30Agent:
             pending_action=state["pending_action"],
             node_history=state["node_history"],
             used_langgraph=True,
-            boundary="Agent 只能提交待审批申请；本课不开放 /chat/resume，也不把普通聊天当审批。",
+            boundary="审批恢复必须通过 /chat/resume，且要校验 token、checkpoint、冻结字段和幂等键。",
             approval_id=state.get("approval").approval_id if state.get("approval") else None,
+            resume_token=state.get("resume_token"),
+            idempotency_key=state.get("idempotency_key"),
+            frozen_fields=state.get("frozen_fields") or {},
         )
+
+    @observe_operation("resume")
+    def resume(self, request: ChatResumeRequest) -> ChatResumeResponse:
+        """把审批恢复交给 checkpoint 层，Agent 只保留 API 编排入口。"""
+        result = resume_from_checkpoint(request, agent_version="lesson-31-resume-checkpoint-idempotency")
+        log_course_event("WORKFLOW_RESUMED", "审批恢复校验与幂等处理完成", teaching=True, accepted=result.resume_result.accepted, reason=result.resume_result.reason, idempotent_replay=result.resume_result.idempotent_replay)
+        return result
 
     def _response(
         self,
@@ -139,7 +137,7 @@ class Lesson30Agent:
         answer = model_result.answer
 
         session_state = {
-            "agent_version": "lesson-30-hitl-approval",
+            "agent_version": "lesson-31-resume-checkpoint-idempotency",
             "message_count": message_count,
             "model_answer": model_result.model_dump(),
             "runtime_context": {
@@ -155,7 +153,7 @@ class Lesson30Agent:
             },
             "workflow": workflow.model_dump(),
             "approval": approval.model_dump() if approval else None,
-            "next_gap": "HITL 暂停已经出现，但恢复审批结果还没有可校验的 resume_token、checkpoint 和幂等保护。",
+            "next_gap": "高风险流程已经能恢复和防重复提交；下一幕要面对多轮上下文、用户身份和记忆边界带来的新污染。",
         }
         return ChatResponse(
             session_id=request.session_id,
@@ -170,9 +168,9 @@ class Lesson30Agent:
             risk_level="high" if intent in {"refund_request", "return_request"} else "low",
             needs_human_approval=True if intent in {"refund_request", "return_request"} else False,
             reasoning_summary=[
-                "资格通过后，Agent 只能提交待人工审批申请，不能自己批准退款或退货。",
-                "普通聊天消息不能当审批决策，审批必须来自受控 HITL 通道。",
-                "本课还没有 /chat/resume、Checkpoint 或幂等提交。",
+                "资格通过后保存 checkpoint，并把 workflow_id、resume_token 和冻结字段返回给审批恢复使用。",
+                "/chat/resume 会二次校验业务事实，避免上下文漂移后继续沿用旧审批。",
+                "幂等键保证重复恢复不会重复提交退款或退货申请。",
             ],
             session_state=session_state,
         )

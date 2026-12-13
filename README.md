@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 30 版 · HITL 人工审批**。客服核对订单、物流和售后政策，符合条件时生成待审批的退款或退货申请。只有售后主管有权做出决定，用户在聊天中声称“审批通过”不会改变审批状态。
+当前为**第 31 版 · 审批恢复、检查点与幂等**。未发货退款和签收后退货在人工审批前保存检查点。主管批准后，系统重新核对订单和物流，并对同一业务操作的重试返回原申请编号。
 
-[第 30 版核心代码](#v30) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 31 版核心代码](#v31) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1108,7 +1108,7 @@ pending_action = "prepare_refund_application" if assessment.eligibility_status =
 
 #### 核心代码
 
-**1. 选择售后流程。** [意图识别](code/tools/planning.py#L24) 优先识别“退货”“寄回”和“7天无理由”。[分类节点](code/workflows/after_sale_workflow.py#L108) 将退货映射到 `received_return`，将退款映射到 `unshipped_refund`。两条路径共用[查单入口](code/workflows/after_sale_workflow.py#L215)。
+**1. 选择售后流程。** [意图识别](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/tools/planning.py#L24) 优先识别“退货”“寄回”和“7天无理由”。[分类节点](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/workflows/after_sale_workflow.py#L108) 将退货映射到 `received_return`，将退款映射到 `unshipped_refund`。两条路径共用[查单入口](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/workflows/after_sale_workflow.py#L215)。
 
 ```python
 if state.get("order_id") and state.get("workflow_type") in {"unshipped_refund", "received_return"}:
@@ -1116,16 +1116,16 @@ if state.get("order_id") and state.get("workflow_type") in {"unshipped_refund", 
 return "stop_before_submission"
 ```
 
-[订单工具](code/tools/tool_runtime.py#L35) 优先采用页面传入的订单，未命中时再查询电商接口。页面订单会被直接信任，调用端应确保它属于当前用户。查单失败时流程提前结束，不再查物流或政策。
+[订单工具](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/tools/tool_runtime.py#L35) 优先采用页面传入的订单，未命中时再查询电商接口。页面订单会被直接信任，调用端应确保它属于当前用户。查单失败时流程提前结束，不再查物流或政策。
 
-**2. 判断商品是否支持退货。** [is_returnable()](code/tools/runtime_context.py#L60) 优先采用订单级布尔值。缺少明确值时，必须有非空商品列表，且每一项都明确支持退货。任一商品缺少标记都会使判断失败。
+**2. 判断商品是否支持退货。** [is_returnable()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/tools/runtime_context.py#L60) 优先采用订单级布尔值。缺少明确值时，必须有非空商品列表，且每一项都明确支持退货。任一商品缺少标记都会使判断失败。
 
 ```python
 flags = [item.get("returnable") for item in items if isinstance(item, dict)]
 return len(flags) == len(items) and all(flag is True for flag in flags)
 ```
 
-**3. 核对签收时间和政策。** [政策检索](code/policies/after_sale_policy.py#L40) 为退货选取 `POLICY-RETURN-RECEIVED`。[signed_days()](code/policies/after_sale_policy.py#L120) 用固定演示日期 `2026-06-07` 减去签收日期。签收第 7 天仍可通过，缺失日期或超过 7 天则无法通过。
+**3. 核对签收时间和政策。** [政策检索](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/policies/after_sale_policy.py#L40) 为退货选取 `POLICY-RETURN-RECEIVED`。[signed_days()](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/policies/after_sale_policy.py#L120) 用固定演示日期 `2026-06-07` 减去签收日期。签收第 7 天仍可通过，缺失日期或超过 7 天则无法通过。
 
 ```python
 days_since_signed = signed_days(order)
@@ -1138,9 +1138,9 @@ eligible = (
 )
 ```
 
-[资格函数](code/policies/after_sale_policy.py#L56) 从订单履约状态推导 `SIGNED`。独立的物流查询结果保存在 `tool_calls` 中。退货原因列在 `evidence_checklist` 中，当前代码没有单独提取或校验原因，日期条件也没有排除未来日期。
+[资格函数](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/policies/after_sale_policy.py#L56) 从订单履约状态推导 `SIGNED`。独立的物流查询结果保存在 `tool_calls` 中。退货原因列在 `evidence_checklist` 中，当前代码没有单独提取或校验原因，日期条件也没有排除未来日期。
 
-**4. 返回下一步建议。** [停止节点](code/workflows/after_sale_workflow.py#L165) 将资格结果转为 `workflow.pending_action`。[Agent](code/agents/customer_service_agent.py#L37) 另用顶层 `next_action` 表示客服如何跟进。即使可以准备申请，也不会生成审批单或返回恢复令牌。
+**4. 返回下一步建议。** [停止节点](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/workflows/after_sale_workflow.py#L165) 将资格结果转为 `workflow.pending_action`。[Agent](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/98acb1b54df358e906f7919eab1c924998d3656b/code/agents/customer_service_agent.py#L37) 另用顶层 `next_action` 表示客服如何跟进。即使可以准备申请，也不会生成审批单或返回恢复令牌。
 
 ```python
 if assessment.eligibility_status == "eligible_for_application" and state.get("workflow_type") == "received_return":
@@ -1159,9 +1159,9 @@ else:
 
 #### 核心代码
 
-**1. 拦截聊天中的审批声明。** [Lesson30Agent.chat](code/agents/customer_service_agent.py#L38) 在调用工作流之前检查消息。比如用户说“我批准”，[关键词检查](code/approvals/hitl.py#L41) 会命中，接口返回 `reject_chat_approval_claim`，且 `approval` 为空。关键词只能识别部分话术，真正的审批服务仍须验证身份与权限。
+**1. 拦截聊天中的审批声明。** [Lesson30Agent.chat](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/agents/customer_service_agent.py#L38) 在调用工作流之前检查消息。比如用户说“我批准”，[关键词检查](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/approvals/hitl.py#L41) 会命中，接口返回 `reject_chat_approval_claim`，且 `approval` 为空。关键词只能识别部分话术，真正的审批服务仍须验证身份与权限。
 
-**2. 创建审批单。** [ApprovalRequest](code/api/schemas.py#L75) 只接受 `pending` 状态。[build_approval_request](code/approvals/hitl.py#L20) 用工作流编号派生审批编号，并标记所需角色。以下字段中，`decision_options` 列出人工可以做的选择，当前决定仍为空。
+**2. 创建审批单。** [ApprovalRequest](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/api/schemas.py#L75) 只接受 `pending` 状态。[build_approval_request](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/approvals/hitl.py#L20) 用工作流编号派生审批编号，并标记所需角色。以下字段中，`decision_options` 列出人工可以做的选择，当前决定仍为空。
 
 ```python
 status="pending",
@@ -1169,7 +1169,7 @@ required_role="after_sale_manager",
 submitted_by=submitted_by,
 ```
 
-**3. 在资格判断后暂停。** [工作流的退款分支](code/workflows/after_sale_workflow.py#L200) 只有在资格通过时才创建申请。签收后退货也调用同一个函数。
+**3. 在资格判断后暂停。** [工作流的退款分支](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/workflows/after_sale_workflow.py#L200) 只有在资格通过时才创建申请。签收后退货也调用同一个函数。
 
 ```python
 elif assessment.eligibility_status == "eligible_for_application":
@@ -1177,7 +1177,7 @@ elif assessment.eligibility_status == "eligible_for_application":
     approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
 ```
 
-[下一步动作](code/workflows/after_sale_workflow.py#L209) 由审批单是否存在决定。
+[下一步动作](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/workflows/after_sale_workflow.py#L209) 由审批单是否存在决定。
 
 ```python
 if approval is not None:
@@ -1186,7 +1186,40 @@ else:
     pending_action = "explain_boundary"
 ```
 
-这里的 `paused` 描述业务状态。[图的最后一条边](code/workflows/after_sale_workflow.py#L108) 仍然从 `stop_before_submission` 走到 `END`。本版没有持久化检查点、恢复令牌或 `/chat/resume` 接口。
+这里的 `paused` 描述业务状态。[图的最后一条边](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/adbbbb0c554511fa4ac384830e68a987c074e4ca/code/workflows/after_sale_workflow.py#L108) 仍然从 `stop_before_submission` 走到 `END`。本版没有持久化检查点、恢复令牌或 `/chat/resume` 接口。
+
+
+<a id="v31"></a>
+
+### 第 31 版 · 审批恢复、检查点与幂等
+
+假设主管批准未发货退款时，仓库已经发货。系统需要拦住这次提交。如果订单仍符合条件，但主管因网络超时再次点击批准，系统应返回第一次的申请编号。第 31 版分别用业务复核和幂等键处理这两种情况。
+
+#### 核心代码
+
+**1. 暂停并保存。** [售后工作流](code/workflows/after_sale_workflow.py#L179) 在退款或退货资格通过后创建审批单，生成恢复令牌和幂等键。[保存检查点](code/state/checkpoints.py#L39) 时记录审批单、节点历史和[冻结字段](code/state/checkpoints.py#L23)。本轮图执行结束，后续请求通过检查点取回业务状态。
+
+**2. 找到原审批。** [POST /chat/resume](code/api/routes.py#L39) 接收 [ChatResumeRequest](code/api/schemas.py#L88)，由 [Lesson31Agent.resume](code/agents/customer_service_agent.py#L107) 调用 [resume_from_checkpoint](code/state/checkpoints.py#L184)。查找记录的关键语句如下。
+
+```python
+checkpoint = CHECKPOINTS.get((request.session_id, request.workflow_id))
+```
+
+找不到记录、`resume_token` 不匹配或 `reviewer_role` 不等于 `after_sale_manager` 时，恢复被拦截。拒绝会返回 `rejected`，要求补充信息会返回 `paused`。这两种决定都不会提交申请。
+
+**3. 批准前重新查单。** [business_order_snapshot](code/integrations/ecommerce_client.py) 从电商后端读取订单和物流。[业务复核](code/state/checkpoints.py#L66) 对照用户、订单状态、支付状态、物流状态和金额。订单查不到或任一字段变化时返回 `blocked`。有差异时可查 `business_recheck.mismatches` 中的原值和现值。
+
+**4. 复用已有申请。** [幂等键](code/state/checkpoints.py#L19) 由工作流编号、操作类型和订单号组成。[提交函数](code/state/checkpoints.py#L96) 在复核通过后先查已有记录。
+
+```python
+idempotency_key = checkpoint["idempotency_key"]
+if idempotency_key in SUBMITTED_ACTIONS:
+    return str(SUBMITTED_ACTIONS[idempotency_key]["request_id"]), True
+```
+
+首次提交会写入模拟申请。相同审批再次通过复核时，返回原 `request_id`，并将 `resume_result.idempotent_replay` 设为 `true`。`completed` 表示模拟申请已提交，资金不会变动。
+
+> **演示范围**　检查点和提交记录都保存在进程内存中，重启后清空，多进程之间不共享。字典查写没有并发事务保护。恢复令牌由编号拼接，角色来自请求字段，生产系统还需独立验证身份与权限。
 
 
 ## 本地运行
@@ -1214,8 +1247,8 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"30"}`。
-- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"31"}`。
+- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
 
@@ -1223,11 +1256,11 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用张三（`U1001`）的演示订单。第 30 版使用正则单词边界提取订单号，请在订单号和中文之间留一个空格。
+在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用张三（`U1001`）的演示订单。第 31 版使用正则单词边界提取订单号，请在订单号和中文之间留一个空格。
 
 ```json
 {
-  "session_id": "return-demo-30",
+  "session_id": "return-demo-31",
   "runtime_user_id": "U1001",
   "user_message": "SO20260603110000010-a1000010 已签收，七天无理由退货"
 }
@@ -1260,21 +1293,53 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 进入待审批状态时，对照 `workflow.approval_id` 与 `approval.approval_id`，两者应相同。再把消息换成最后一行的审批声明，观察 `workflow.current_node` 是否为 `reject_chat_approval_claim`。这次响应不会批准之前的申请。
 
+### 复现一次审批重试
+
+在电商服务运行时，用同一个 Agent 进程执行以下 PowerShell 示例。先通过 `/chat` 取得本次申请的令牌，再把同一份批准请求发送两次。每次运行脚本都会新建会话。
+
+```powershell
+$base = 'http://localhost:8000/chat'
+$session = [guid]::NewGuid().ToString()
+$body = @{
+    session_id = $session
+    runtime_user_id = 'U1001'
+    user_message = 'SO20260601090000008-a1000008 未发货退款'
+} | ConvertTo-Json
+$chat = Invoke-RestMethod -Method Post -Uri $base -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+if (-not $chat.workflow.resume_token) { throw $chat.answer }
+$approval = @{
+    session_id = $session
+    workflow_id = $chat.workflow.workflow_id
+    resume_token = $chat.workflow.resume_token
+    reviewer_id = 'manager-demo'
+    reviewer_role = 'after_sale_manager'
+    decision = 'approved'
+} | ConvertTo-Json
+1..2 | ForEach-Object {
+    $result = Invoke-RestMethod -Method Post -Uri "$base/resume" -ContentType 'application/json' -Body $approval
+    $result.resume_result | Select-Object request_id, idempotent_replay, accepted, reason
+}
+```
+
+两次复核通过时，申请编号应相同，`idempotent_replay` 依次为 `false` 和 `true`。若返回 `blocked`，先查看 `$result.business_recheck`。上面的退货模拟上下文只影响首次评估，恢复时仍会读取电商后端的实际数据。
+
+
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson30Agent 审批声明拦截与响应组装
+├── agents/                    # Lesson31Agent 聊天与审批恢复编排
 ├── approvals/                 # 创建待审批单，识别聊天中的审批声明
-├── api/                       # HTTP 路由、请求响应、HighRiskAssessment、WorkflowSummary 与 ApprovalRequest
+├── api/                       # HTTP 路由、请求响应、ChatResumeRequest 与 ChatResumeResponse
 ├── config/                    # 环境变量、能力清单与电商地址
 ├── integrations/              # 电商订单和物流只读客户端
 ├── models/                    # 根据评估结果生成回复
 ├── policies/                  # 售后政策与资格判断，区分退款和签收后退货
+├── state/                     # 检查点、业务复核与幂等提交
 ├── tools/                     # 订单号提取、签收日期与可退属性读取与工具记录
 ├── workflows/                 # 退款与退货共用的 StateGraph、资格判断与待审批状态
-├── agent_capabilities.json    # 第 30 版能力声明
+├── agent_capabilities.json    # 第 31 版能力声明
 ├── course_runtime/            # 独立运行所需的共享日志模块
 └── requirements.txt           # Python 依赖
 ```

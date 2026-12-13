@@ -17,9 +17,9 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson30Agent
+from agents.customer_service_agent import Lesson31Agent
 
-app = FastAPI(title="Lesson 30 Xiaozhe Agent HITL Approval")
+app = FastAPI(title="Lesson 31 Xiaozhe Agent Resume Checkpoint Idempotency")
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,17 +29,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson30Agent()
+agent = Lesson31Agent()
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
     """返回当前课程开放和关闭的能力边界。"""
     return load_agent_capabilities()
 
+@app.post("/chat/resume")
+def chat_resume(request: ChatResumeRequest) -> ChatResumeResponse:
+    """处理 /chat/resume 审批恢复请求，只接受受控恢复协议。"""
+    return agent.resume(request)
+
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照的最小健康检查。"""
-    return {"status": "ok", "lesson": "30"}
+    return {"status": "ok", "lesson": "31"}
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> ChatResponse:

@@ -35,20 +35,20 @@ def order_user_id(order: dict[str, Any]) -> str:
     """从订单事实里取出归属用户，用于权限校验。"""
     return str(order.get("userId") or order.get("user_id") or "").strip()
 
-def order_status(order: dict[str, Any]) -> str:
-    """把订单状态字段规范成可展示文本。"""
-    return str(order.get("orderStatus") or order.get("order_status") or order.get("status") or "").strip()
-
 def payment_status(order: dict[str, Any]) -> str:
     """读取支付状态，供退款资格判断使用。"""
     return str(order.get("paymentStatus") or order.get("payment_status") or "").strip()
 
 def fulfillment_status(order: dict[str, Any]) -> str:
     """读取履约状态，区分未发货、已发货和已签收路径。"""
-    value = str(order.get("fulfillmentStatus") or order.get("fulfillment_status") or order_status(order)).strip()
+    value = str(order.get("fulfillmentStatus") or order.get("fulfillment_status") or order.get("orderStatus") or order.get("order_status") or order.get("status") or "").strip()
     if value.upper() in {"PAID_PENDING_SHIPMENT", "PENDING_PAYMENT_CONFIRMATION", "UNSHIPPED", "NOT_SHIPPED"}:
         return "PENDING_SHIPMENT"
     return value
+
+def order_amount(order: dict[str, Any]) -> Any:
+    """读取订单金额，作为恢复审批时的冻结字段。"""
+    return order.get("totalAmount") or order.get("amount") or order.get("payAmount")
 
 def signed_date(order: dict[str, Any]) -> str | None:
     """提取签收日期，供签收后退货窗口判断使用。"""

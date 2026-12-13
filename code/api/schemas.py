@@ -64,13 +64,16 @@ class HighRiskAssessment(BaseModel):
 class WorkflowSummary(BaseModel):
     workflow_id: str
     workflow_type: Literal["unshipped_refund", "received_return", "unknown"]
-    status: Literal["running", "completed", "blocked", "paused"]
+    status: Literal["running", "completed", "blocked", "paused", "rejected"]
     current_node: str
     pending_action: str
     node_history: list[str]
     used_langgraph: bool
     boundary: str
     approval_id: str | None = None
+    resume_token: str | None = None
+    idempotency_key: str | None = None
+    frozen_fields: dict[str, Any] = Field(default_factory=dict)
 
 class ApprovalRequest(BaseModel):
     approval_id: str
@@ -81,6 +84,33 @@ class ApprovalRequest(BaseModel):
     risk_summary: str
     decision_options: list[Literal["approved", "rejected", "needs_more_info"]]
     boundary: str
+
+class ChatResumeRequest(BaseModel):
+    session_id: str
+    workflow_id: str
+    resume_token: str
+    reviewer_id: str
+    reviewer_role: str
+    decision: Literal["approved", "rejected", "needs_more_info"]
+    reviewer_note: str | None = None
+
+class ResumeResult(BaseModel):
+    decision: Literal["approved", "rejected", "needs_more_info"]
+    accepted: bool
+    idempotent_replay: bool = False
+    request_id: str | None = None
+    reason: str
+
+class ChatResumeResponse(BaseModel):
+    session_id: str
+    workflow_id: str
+    status: Literal["completed", "paused", "rejected", "blocked"]
+    answer: str
+    workflow: WorkflowSummary | None
+    approval: ApprovalRequest | None
+    resume_result: ResumeResult
+    business_recheck: dict[str, Any]
+    session_state: dict[str, Any]
 
 class ChatResponse(BaseModel):
     session_id: str

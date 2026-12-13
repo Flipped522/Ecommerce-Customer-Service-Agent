@@ -22,6 +22,7 @@ from tools.planning import classify_intent, extract_order_id
 from tools.tool_runtime import load_order, load_logistics, make_tool_call
 from policies.after_sale_policy import retrieve_policy, assess_refund_boundary
 from approvals.hitl import build_approval_request
+from state.checkpoints import build_idempotency_key, build_resume_token, freeze_workflow_fields, save_checkpoint
 
 class AfterSaleWorkflowState(TypedDict, total=False):
     session_id: str
@@ -37,6 +38,9 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     tool_calls: list[ToolCallRecord]
     assessment: HighRiskAssessment | None
     approval: ApprovalRequest | None
+    resume_token: str | None
+    idempotency_key: str | None
+    frozen_fields: dict[str, Any]
     status: Literal["running", "completed", "blocked", "paused"]
     current_node: str
     pending_action: str
@@ -44,10 +48,10 @@ class AfterSaleWorkflowState(TypedDict, total=False):
     answer: str
 
 class AfterSaleWorkflow:
-    """第 30 课的 HITL 人工审批边界。
+    """第 31 课的可恢复 HITL workflow。
 
-    课程重点：Agent 可以在资格通过后提交待审批申请，但不能自己批准。
-    普通聊天也不能冒充审批通道，恢复协议要到下一课才出现。
+    课程重点：暂停审批时保存公开 checkpoint，恢复时用 workflow_id、
+    resume_token、冻结字段和业务事实二次校验来防止乱接、漂移和重复提交。
     """
 
     def __init__(self) -> None:
@@ -59,7 +63,7 @@ class AfterSaleWorkflow:
         order_id = extract_order_id(request.user_message)
         intent = classify_intent(request.user_message)
         action_type: Literal["refund", "return", "unknown"] = "return" if intent == "return_request" else "refund" if intent == "refund_request" else "unknown"
-        workflow_id = "wf-lesson30-{0}-{1}".format(request.session_id, order_id or "missing")
+        workflow_id = "wf-lesson31-{0}-{1}".format(request.session_id, order_id or "missing")
         initial_state: AfterSaleWorkflowState = {
             "session_id": request.session_id,
             "runtime_user_id": request.runtime_user_id,
@@ -74,6 +78,9 @@ class AfterSaleWorkflow:
             "tool_calls": [],
             "assessment": None,
             "approval": None,
+            "resume_token": None,
+            "idempotency_key": None,
+            "frozen_fields": {},
             "status": "running",
             "current_node": "classify_after_sale_intent",
             "pending_action": "run_workflow",
@@ -181,17 +188,23 @@ class AfterSaleWorkflow:
                 needs_human_approval=True,
                 evidence_checklist=[],
                 policy_basis=[],
-                reasons=["当前版本支持未发货退款和签收后退货，资格通过后必须停在人工审批边界；缺少订单号或售后类型不明确时，流程停在边界说明。"],
+                reasons=["当前版本支持未发货退款和签收后退货，资格通过后必须停在人工审批和可恢复 checkpoint 边界；缺少订单号或售后类型不明确时，流程停在边界说明。"],
                 blocked_write_actions=["create_refund", "approve_refund", "cancel_order", "create_compensation"],
             )
         status: Literal["completed", "blocked", "paused"] = "blocked" if assessment.eligibility_status in {"blocked", "needs_clarification"} else "completed"
         approval: ApprovalRequest | None = None
+        resume_token: str | None = None
+        idempotency_key: str | None = None
+        frozen_fields: dict[str, Any] = {}
         if state.get("workflow_type") == "received_return" and assessment.eligibility_status == "eligible_for_application":
             status = "paused"
             approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
+            resume_token = build_resume_token(state["workflow_id"], assessment)
+            idempotency_key = build_idempotency_key(state["workflow_id"], assessment)
+            frozen_fields = freeze_workflow_fields(state, assessment)
             answer = (
                 "订单 {0} 已完成签收时间、商品可退属性、退货原因和政策依据检查，"
-                "已提交待人工审批的退货申请。当前还不是退货成功，也没有人工批准。"
+                "已提交待人工审批的退货申请，并保存了可恢复 checkpoint。当前还不是退货成功，也没有人工批准。"
             ).format(state.get("order_id"))
         elif state.get("workflow_type") == "received_return":
             answer = "订单 {0} 不满足签收后退货条件：{1}".format(state.get("order_id"), assessment.reasons[0])
@@ -200,9 +213,12 @@ class AfterSaleWorkflow:
         elif assessment.eligibility_status == "eligible_for_application":
             status = "paused"
             approval = build_approval_request(state["workflow_id"], state["workflow_type"], assessment, state["runtime_user_id"])
+            resume_token = build_resume_token(state["workflow_id"], assessment)
+            idempotency_key = build_idempotency_key(state["workflow_id"], assessment)
+            frozen_fields = freeze_workflow_fields(state, assessment)
             answer = (
                 "订单 {0} 已支付、未出库、未发货，符合发起未发货退款申请的基础条件。"
-                "已提交待人工审批的退款申请。当前还不是退款成功，也没有人工批准。"
+                "已提交待人工审批的退款申请，并保存了可恢复 checkpoint。当前还不是退款成功，也没有人工批准。"
             ).format(state.get("order_id"))
         else:
             answer = "订单 {0} 不满足未发货退款条件：{1}".format(state.get("order_id"), assessment.reasons[0])
@@ -210,12 +226,28 @@ class AfterSaleWorkflow:
             pending_action = "require_human_approval"
         else:
             pending_action = "explain_boundary"
+        next_node_history = [*state.get("node_history", []), "stop_before_submission"]
+        if approval is not None and resume_token and idempotency_key:
+            save_checkpoint(
+                session_id=state["session_id"],
+                workflow_id=state["workflow_id"],
+                workflow_type=state["workflow_type"],
+                approval=approval,
+                assessment=assessment,
+                resume_token=resume_token,
+                idempotency_key=idempotency_key,
+                frozen_fields=frozen_fields,
+                node_history=next_node_history,
+            )
         return self._complete(
             state,
             "stop_before_submission",
             {
                 "assessment": assessment,
                 "approval": approval,
+                "resume_token": resume_token,
+                "idempotency_key": idempotency_key,
+                "frozen_fields": frozen_fields,
                 "status": status,
                 "pending_action": pending_action,
                 "answer": state.get("answer") or answer,
@@ -239,7 +271,7 @@ class AfterSaleWorkflow:
     @staticmethod
     def _complete(state: AfterSaleWorkflowState, node: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
         """统一写入当前节点和节点历史，保持 workflow 可观察。"""
-        log_course_event("WORKFLOW_NODE", "HITL 工作流节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"), approval_created=bool((updates or {}).get("approval")))
+        log_course_event("WORKFLOW_NODE", "可恢复工作流节点执行完成", teaching=True, node=node, workflow_id=state.get("workflow_id"), checkpoint_saved=bool((updates or {}).get("resume_token")))
         return {
             **(updates or {}),
             "current_node": node,
