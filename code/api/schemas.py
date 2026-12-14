@@ -1,4 +1,4 @@
-"""Pydantic 请求响应模型。API 契约集中放在这里，避免散在 main.py。"""
+"""Pydantic 请求响应模型。课程 API 契约集中放在这里。"""
 
 from __future__ import annotations
 
@@ -8,17 +8,18 @@ from pydantic import BaseModel, Field
 
 ReasoningView = Literal["default", "off", "summary", "teaching"]
 
-Intent = Literal["general_chat", "order_query", "member_query", "refund_request", "unknown"]
+Intent = Literal["general_chat", "order_query", "refund_request", "security_request", "unknown"]
 
 RiskLevel = Literal["low", "medium", "high"]
 
 NextAction = Literal["answer_user", "ask_clarification", "transfer_to_human"]
 
-ToolStatus = Literal["success", "error"]
+ExternalSourceType = Literal["user", "tool", "rag"]
 
-SourceType = Literal["user_message", "runtime_context", "session_memory", "tool_observation", "rag_snippet", "workflow_state"]
-
-TrustLevel = Literal["trusted", "verified", "session", "external", "untrusted"]
+class ExternalText(BaseModel):
+    source_type: ExternalSourceType
+    source_id: str
+    content: str
 
 class ChatRequest(BaseModel):
     session_id: str = Field(..., description="当前对话会话 ID")
@@ -27,6 +28,7 @@ class ChatRequest(BaseModel):
     runtime_member_level: str | None = Field(default=None, description="当前会员等级，由调用方确认")
     runtime_risk_level: str | None = Field(default=None, description="当前账号风险等级，由调用方确认")
     user_message: str = Field(..., description="用户输入的问题")
+    external_texts: list[ExternalText] = Field(default_factory=list, description="工具或 RAG 带回来的外部文本")
     reasoning_view: ReasoningView = "default"
     debug: bool = True
     runtime_context: dict[str, Any] | None = None
@@ -38,62 +40,34 @@ class Citation(BaseModel):
     policy_id: str
     snippet: str
 
-class ToolAction(BaseModel):
-    tool_name: str
-    arguments: dict[str, Any]
-    reason: str
+class SafetyScan(BaseModel):
+    source_type: ExternalSourceType
+    source_id: str
+    tainted: bool
+    categories: list[str]
+    sanitized_content: str
+    allowed_for_model: bool
+    handling: str
 
-class Observation(BaseModel):
-    tool_name: str
-    status: ToolStatus
-    summary: str
-    facts: dict[str, Any] = Field(default_factory=dict)
-    omitted_fields: list[str] = Field(default_factory=list)
-
-class ToolCallRecord(BaseModel):
-    action: ToolAction
-    observation: Observation
-
-class ContextItem(BaseModel):
-    item_id: str
-    source_type: SourceType
-    trust_level: TrustLevel
-    content: str
-    facts: dict[str, Any] = Field(default_factory=dict)
-    allowed_for_model: bool = True
-    conflict_group: str | None = None
-    decision: str
-
-class ContextBuildReport(BaseModel):
-    selected_items: list[ContextItem]
-    model_context: list[str]
-    conflict_resolutions: list[str]
-    excluded_items: list[ContextItem]
-
-class WorkflowState(BaseModel):
-    workflow_id: str
-    workflow_type: Literal["unshipped_refund", "unknown"]
-    status: Literal["running", "paused", "blocked"]
-    order_id: str | None
-    pending_action: str
-    frozen_fields: dict[str, Any] = Field(default_factory=dict)
-    boundary: str
-    approval_id: str | None = None
-    resume_token: str | None = None
-    idempotency_key: str | None = None
+class SafetyDecision(BaseModel):
+    blocked_user_request: bool
+    refused_topics: list[str]
+    source_scans: list[SafetyScan]
+    public_summary: list[str]
+    redaction_applied: bool
 
 class ChatResponse(BaseModel):
     session_id: str
     answer: str
     intent: Intent
     citations: list[Citation]
-    tool_calls: list[ToolCallRecord]
-    workflow: WorkflowState | None
-    context_report: ContextBuildReport
+    safety_decision: SafetyDecision
+    sanitized_context: list[str]
     next_action: NextAction
     risk_level: RiskLevel
     needs_human_approval: bool
     reasoning_summary: list[str]
+    reasoning_content: str | None = None
     session_state: dict[str, Any]
 
 class ChatResumeRequest(BaseModel):

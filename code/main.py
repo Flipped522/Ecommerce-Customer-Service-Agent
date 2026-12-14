@@ -1,4 +1,4 @@
-"""第 34 课后端入口。"""
+"""第 36 课后端入口。"""
 
 from __future__ import annotations
 
@@ -13,4 +13,4 @@ from api.routes import app
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000, access_log=course_access_log_enabled(), log_config=None)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, access_log=course_access_log_enabled(), log_config=None, reload=True)

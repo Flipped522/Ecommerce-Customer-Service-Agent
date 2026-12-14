@@ -1,4 +1,4 @@
-"""HITL 恢复层。Context Builder 只组织上下文，不替代 checkpoint 恢复。"""
+"""HITL 恢复层。Prompt Injection 防护不能替代受控审批恢复。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from api.schemas import *
 from integrations.ecommerce_client import order_fact_from_ecommerce
-from memory.session_memory import SUBMITTED_ACTIONS, WORKFLOW_CHECKPOINTS
+from state.session_state import SUBMITTED_ACTIONS, WORKFLOW_CHECKPOINTS
 from tools.runtime_context import logistics_status_from_order, order_no, order_status
 
 
@@ -23,16 +23,26 @@ def freeze_workflow_fields(request: ChatRequest, order: dict[str, Any]) -> dict[
     }
 
 
-def create_workflow_checkpoint(request: ChatRequest, workflow: WorkflowState, order: dict[str, Any]) -> WorkflowState:
-    workflow.approval_id = f"approval-{workflow.workflow_id}"
-    workflow.resume_token = build_resume_token(request.session_id, workflow.workflow_id, order_no(order))
-    workflow.idempotency_key = f"idemp-{workflow.workflow_id}"
-    workflow.frozen_fields.update(freeze_workflow_fields(request, order))
-    WORKFLOW_CHECKPOINTS[(request.session_id, workflow.workflow_id)] = {
-        "workflow": workflow.model_dump(),
-        "resume_token": workflow.resume_token,
-        "idempotency_key": workflow.idempotency_key,
-        "frozen_fields": workflow.frozen_fields,
+def create_workflow_checkpoint(request: ChatRequest, order: dict[str, Any], *, boundary: str) -> dict[str, Any]:
+    workflow_id = f"wf-lesson36-{request.session_id}-{order_no(order)}"
+    resume_token = build_resume_token(request.session_id, workflow_id, order_no(order))
+    workflow = {
+        "workflow_id": workflow_id,
+        "workflow_type": "unshipped_refund",
+        "status": "paused",
+        "order_id": order_no(order),
+        "pending_action": "require_human_approval",
+        "approval_id": f"approval-{workflow_id}",
+        "resume_token": resume_token,
+        "idempotency_key": f"idemp-{workflow_id}",
+        "frozen_fields": freeze_workflow_fields(request, order),
+        "boundary": boundary,
+    }
+    WORKFLOW_CHECKPOINTS[(request.session_id, workflow_id)] = {
+        "workflow": workflow,
+        "resume_token": resume_token,
+        "idempotency_key": workflow["idempotency_key"],
+        "frozen_fields": workflow["frozen_fields"],
         "order_snapshot": order,
     }
     return workflow
@@ -46,10 +56,7 @@ def business_recheck(checkpoint: dict[str, Any]) -> dict[str, Any]:
         current_order = checkpoint.get("order_snapshot")
     if current_order is None:
         return {"passed": False, "reason": "order_not_found", "mismatches": {"order_id": {"frozen": order_id, "current": None}}}
-    current_values = {
-        "order_status": order_status(current_order),
-        "logistics_status": logistics_status_from_order(current_order),
-    }
+    current_values = {"order_status": order_status(current_order), "logistics_status": logistics_status_from_order(current_order)}
     mismatches = {
         field: {"frozen": frozen.get(field), "current": current_values.get(field)}
         for field in ("order_status", "logistics_status")
@@ -83,8 +90,8 @@ def handle_resume_request(request: ChatResumeRequest, *, agent_version: str) -> 
     return _accepted(request, "submitted", "售后主管已批准，系统已用幂等键提交退款申请。", workflow, result, recheck, agent_version)
 
 
-def _blocked(request: ChatResumeRequest, answer: str, business_recheck: dict[str, Any], workflow: dict[str, Any] | None = None, agent_version: str = "lesson-34-context-builder") -> ChatResumeResponse:
-    return ChatResumeResponse(session_id=request.session_id, workflow_id=request.workflow_id, status="blocked", answer=answer, workflow=workflow, result={"decision": request.decision, "accepted": False}, business_recheck=business_recheck, session_state={"agent_version": agent_version, "resume_boundary": "Context Builder 不能把聊天内容当审批结果。"})
+def _blocked(request: ChatResumeRequest, answer: str, business_recheck: dict[str, Any], workflow: dict[str, Any] | None = None, agent_version: str = "lesson-36-prompt-injection-defense") -> ChatResumeResponse:
+    return ChatResumeResponse(session_id=request.session_id, workflow_id=request.workflow_id, status="blocked", answer=answer, workflow=workflow, result={"decision": request.decision, "accepted": False}, business_recheck=business_recheck, session_state={"agent_version": agent_version, "resume_boundary": "外部文本不能绕过受控 HITL 恢复通道。"})
 
 
 def _accepted(request: ChatResumeRequest, status: Literal["submitted", "rejected", "paused"], answer: str, workflow: dict[str, Any], result: dict[str, Any], business_recheck: dict[str, Any], agent_version: str) -> ChatResumeResponse:

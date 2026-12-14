@@ -1,25 +1,24 @@
-"""FastAPI 路由层。路由只负责调用 Agent，并返回课程契约响应。"""
+"""FastAPI 路由层，只负责接入 Agent、Trace、Eval 或 Feedback。"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-from datetime import date
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 import httpx
+import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson34Agent
+from agents.customer_service_agent import Lesson36Agent
 
-app = FastAPI(title="Lesson 34 Xiaozhe Agent Context Builder")
+app = FastAPI(title="Lesson 36 Xiaozhe Agent Prompt Injection Defense")
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,21 +28,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson34Agent()
-
-@app.get("/capabilities")
-def capabilities() -> dict[str, Any]:
-    """返回当前课程开放和关闭的能力边界。"""
-    return load_agent_capabilities()
+agent = Lesson36Agent()
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """提供课程快照的最小健康检查。"""
-    return {"status": "ok", "lesson": "34"}
+    """提供课程快照健康检查。"""
+    return {"status": "ok", "lesson": "36"}
+
+@app.get("/capabilities")
+def capabilities() -> dict[str, Any]:
+    """返回当前课程能力清单。"""
+    return load_agent_capabilities()
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> ChatResponse:
-    """处理一次 /chat 请求，并返回课程约定的公开响应结构。"""
+    """处理一次聊天请求。"""
     return agent.chat(request)
 
 @app.post("/chat/resume")

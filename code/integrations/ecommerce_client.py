@@ -1,18 +1,17 @@
-"""小哲电商业务后端访问层。课程快照优先用运行时上下文，必要时再查业务 API。"""
+"""小哲电商业务后端访问层。"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-from datetime import date
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 import httpx
+import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
 from config.settings import ecommerce_base_url
@@ -34,7 +33,7 @@ def ecommerce_get(
     *,
     delegated_user_id: str | None = None,
 ) -> dict[str, Any] | list[Any] | None:
-    """访问小哲电商业务后端，调用失败时返回空结果而不是阻断课程演示。"""
+    """封装小哲电商业务后端 GET 调用，统一处理超时、异常和离线降级。"""
     response = httpx.get(
         f"{ecommerce_base_url()}{path}",
         headers=delegated_service_headers(delegated_user_id),
@@ -47,7 +46,7 @@ def ecommerce_get(
     return payload.get("data")
 
 def order_fact_from_ecommerce(target_order_no: str, current_user_id: str) -> dict[str, Any] | None:
-    """优先从业务后端读取订单事实，并校验订单归属。"""
+    """把业务接口返回值整理成工具事实，避免 Agent 直接消费松散 HTTP 响应。"""
     try:
         order = ecommerce_get(f"/api/orders/{target_order_no}", delegated_user_id=current_user_id)
     except Exception:
