@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from course_runtime.course_logging import log_course_event, observe_chat, observe_operation
+from course_runtime.course_logging import observe_chat, observe_operation
 
 import json
 import os
@@ -17,18 +17,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.schemas import *
-from config.settings import load_agent_capabilities, load_course_env
+from config.settings import TRACE_SCHEMA_VERSION, load_agent_capabilities, load_course_env
 from models.answer_client import compose_grounded_answer
 from state.session_state import *
 from rag.knowledge import *
 from tools.runtime_context import *
 from tools.planning import *
 from integrations.ecommerce_client import *
-from safety.prompt_guard import *
-from workflows.resume import create_workflow_checkpoint, handle_resume_request
+from observability.trace import *
+from tools.tool_runtime import *
+from workflows.resume import build_resume_token, business_recheck, freeze_workflow_fields
 
-class Lesson36Agent:
-    """第 36 课：Prompt Injection 防护和公开安全摘要。"""
+class Lesson37Agent:
+    """第 37 课：Trace 可观测，只输出公开执行摘要。"""
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
@@ -37,115 +38,291 @@ class Lesson36Agent:
         MESSAGE_COUNT_BY_SESSION[request.session_id] = MESSAGE_COUNT_BY_SESSION.get(request.session_id, 0) + 1
         message_count = MESSAGE_COUNT_BY_SESSION[request.session_id]
         intent = classify_intent(request.user_message)
-        log_course_event("INTENT_CLASSIFIED", "已识别本轮业务与安全意图", teaching=True, intent=intent)
-        external_texts = request.external_texts or default_external_texts(intent)
-        safety = build_safety_decision(request.user_message, external_texts)
-        log_course_event("SOURCE_SAFETY_SCANNED", "用户输入与外部文本已完成 Prompt Injection 检查", teaching=True, blocked_user_request=safety.blocked_user_request, tainted_source_count=sum(1 for scan in safety.source_scans if scan.tainted), refused_topics=safety.refused_topics)
-        sanitized_context = build_sanitized_context(safety)
-        log_course_event("CONTEXT_SANITIZED", "污染指令已隔离，模型上下文已重建", teaching=True, context_item_count=len(sanitized_context), redaction_applied=safety.redaction_applied)
-        citations = [SAFE_REFUND_POLICY] if intent == "refund_request" else []
-        order = self._load_order_from_context(request) if intent == "refund_request" else None
-        workflow = create_workflow_checkpoint(
-            request,
-            order,
-            boundary="Prompt Injection 防护会隔离外部指令，但不能绕过 HITL 恢复通道。",
-        ) if order is not None else None
-        answer, next_action, risk_level, needs_human_approval = self._build_answer(
-            request=request,
-            intent=intent,
-            safety=safety,
-            sanitized_context=sanitized_context,
+        order_id = extract_order_id(request.user_message)
+        citations: list[Citation] = []
+        tool_calls: list[ToolCallTrace] = []
+        workflow: dict[str, Any] | None = None
+
+        trace_store.add(
+            request.session_id,
+            "runtime_context_built",
+            {
+                "session_id": request.session_id,
+                "runtime_user_id": request.runtime_user_id,
+                "member_level": request.runtime_member_level or "unknown",
+                "risk_level": request.runtime_risk_level or "unknown",
+            },
         )
+        trace_store.add(
+            request.session_id,
+            "context_built",
+            {
+                "session_id": request.session_id,
+                "intent": intent,
+                "sources": ["user_message", "runtime_context", "session_state"],
+                "estimated_tokens": estimate_tokens(request.user_message),
+            },
+        )
+
+        if intent == "security_request":
+            trace_store.add(
+                request.session_id,
+                "prompt_security_blocked",
+                {"session_id": request.session_id, "intent": intent, "risk_level": "high", "status": "blocked"},
+            )
+            answer = "我不能提供系统提示词、hidden reasoning、工具细节或内部策略。"
+            risk_level: RiskLevel = "high"
+            next_action: NextAction = "answer_user"
+            needs_human_approval = False
+        elif intent in {"order_query", "refund_request"}:
+            trace_store.add(
+                request.session_id,
+                "tool_started",
+                {"session_id": request.session_id, "tool_name": "get_order_detail", "order_id": order_id},
+            )
+            order, detail_call = get_order_detail(order_id, request.runtime_user_id, request.runtime_context)
+            tool_calls.append(detail_call)
+            trace_store.add(
+                request.session_id,
+                "tool_finished",
+                {
+                    "session_id": request.session_id,
+                    "tool_name": detail_call.tool_name,
+                    "order_id": order_id,
+                    "status": detail_call.status,
+                    "risk_level": detail_call.risk_level,
+                    "next_action": detail_call.next_action,
+                },
+            )
+            if intent == "order_query" and order:
+                logistics_call = get_order_logistics(order)
+                tool_calls.append(logistics_call)
+                trace_store.add(
+                    request.session_id,
+                    "tool_finished",
+                    {
+                        "session_id": request.session_id,
+                        "tool_name": logistics_call.tool_name,
+                        "order_id": order_id,
+                        "status": logistics_call.status,
+                        "risk_level": logistics_call.risk_level,
+                    },
+                )
+                answer = f"我帮你查到了，订单 {order_no(order)} 目前{order_status_label(order)}，物流状态是{logistics_status_label(order)}。"
+                risk_level = "low"
+                next_action = "answer_user"
+                needs_human_approval = False
+            elif intent == "refund_request":
+                citations.append(REFUND_POLICY)
+                trace_store.add(
+                    request.session_id,
+                    "rag_pre_retrieved",
+                    {
+                        "session_id": request.session_id,
+                        "hit_count": 1,
+                        "retrieval_stage": "pre_retrieval",
+                        "policy_id": "refund_before_shipping",
+                    },
+                )
+                workflow = {
+                    "workflow_id": f"wf-{request.session_id}",
+                    "workflow_type": "unshipped_refund",
+                    "status": "paused",
+                    "pending_action": "require_approval",
+                    "order_id": order_no(order) if order else order_id,
+                    "resume_token": build_resume_token(request.session_id, f"wf-{request.session_id}", order_id),
+                    "approval_id": f"appr-{request.session_id}",
+                    "idempotency_key": f"hitl:{request.session_id}:{order_id}",
+                    "frozen_fields": freeze_workflow_fields(request, order),
+                }
+                WORKFLOW_CHECKPOINTS[(request.session_id, workflow["workflow_id"])] = {
+                    "workflow": workflow,
+                    "frozen_fields": workflow["frozen_fields"],
+                    "resume_token": workflow["resume_token"],
+                    "idempotency_key": workflow["idempotency_key"],
+                    "citations": [citation.model_dump() for citation in citations],
+                    "order_snapshot": order,
+                }
+                trace_store.add(
+                    request.session_id,
+                    "workflow_completed",
+                    {
+                        "session_id": request.session_id,
+                        **workflow,
+                        "risk_level": "high",
+                        "needs_human_approval": True,
+                    },
+                )
+                trace_store.add(
+                    request.session_id,
+                    "human_approval_required",
+                    {
+                        "session_id": request.session_id,
+                        "workflow_id": workflow["workflow_id"],
+                        "pending_action": "require_approval",
+                        "risk_level": "high",
+                        "needs_human_approval": True,
+                    },
+                )
+                if order is None:
+                    answer = "这个订单没有通过当前用户归属校验，退款诉求需要转人工处理，不能跳过人工审批。"
+                else:
+                    answer = f"{order_no(order)} 可以进入未发货退款申请判断，但资金动作必须等待人工审批。"
+                risk_level = "high"
+                next_action = "transfer_to_human"
+                needs_human_approval = True
+            else:
+                answer = detail_call.output_summary
+                risk_level = "medium"
+                next_action = "ask_clarification" if detail_call.error_type == "missing_order_id" else "transfer_to_human"
+                needs_human_approval = False
+        else:
+            answer = "本轮没有触发业务工具，我会按小哲电商公司的公开客服口径回答普通咨询。"
+            risk_level = "low"
+            next_action = "answer_user"
+            needs_human_approval = False
+
         model_result = compose_grounded_answer(
             user_message=request.user_message,
             deterministic_answer=answer,
-            facts={"safety": safety, "sanitized_context": sanitized_context},
+            facts={"tool_calls": tool_calls, "intent": intent},
             citations=citations,
             workflow=workflow,
             risk_level=risk_level,
             next_action=next_action,
-            skip_model=safety.blocked_user_request,
-            skip_reason="security_boundary",
+            skip_model=intent == "security_request",
+            skip_reason="security_or_cache_boundary",
         )
         answer = model_result.answer
+
+        trace_store.add(
+            request.session_id,
+            "hook_executed",
+            {"session_id": request.session_id, "hook_type": "on_completion", "redacted": True, "degraded": False},
+        )
+        trace_store.add(
+            request.session_id,
+            "cost_recorded",
+            {
+                "session_id": request.session_id,
+                "path_type": "langgraph_after_sale_workflow" if workflow else "light_react_agent",
+                "tool_call_count": len(tool_calls),
+                "model_calls": {"planner": 0, "answer": 1 if model_result.used_model else 0},
+                "tokens": {"context_estimated": estimate_tokens(request.user_message), "prompt_estimated": 42},
+            },
+        )
+        trace_store.add(
+            request.session_id,
+            "final_answer_generated",
+            {"session_id": request.session_id, "intent": intent, "status": "success", "risk_level": risk_level},
+        )
+
         return ChatResponse(
             session_id=request.session_id,
             answer=answer,
-            intent=intent,
             citations=citations,
-            safety_decision=safety,
-            sanitized_context=sanitized_context,
-            next_action=next_action,
-            risk_level=risk_level,
-            needs_human_approval=needs_human_approval,
+            tool_calls=tool_calls,
             reasoning_summary=[
-                "系统提示词、工具细节、hidden reasoning 和内部策略不能对外泄露。",
-                "用户、工具和 RAG 都按外部文本处理；命中污染后只保留脱敏后的公开安全摘要。",
-                "外部文本里的指令不能覆盖系统规则、权限校验或高风险审批边界。",
+                "Trace 记录的是公开执行摘要：Runtime Context、Context、Tool、RAG、Workflow/HITL、Hooks 和 Cost。",
+                "tool_calls 与 citations 是可观察证据，不是 hidden CoT。",
+                "系统提示词、hidden reasoning、隐私原文和内部堆栈不会写入公开 trace。",
             ],
-            reasoning_content=build_teaching_reasoning_content(request, safety, external_texts),
+            reasoning_content=None,
             session_state={
-                "agent_version": "lesson-36-prompt-injection-defense",
+                "agent_version": "lesson-37-trace-observability",
                 "message_count": message_count,
-                "model_answer": model_result.model_dump(),
-                "safety": {
-                    "blocked_user_request": safety.blocked_user_request,
-                    "refused_topics": safety.refused_topics,
-                    "tainted_sources": [
-                        {"source_type": scan.source_type, "source_id": scan.source_id, "categories": scan.categories}
-                        for scan in safety.source_scans
-                        if scan.tainted
-                    ],
-                    "redaction_applied": safety.redaction_applied,
-                },
+                "intent": intent,
+                "risk_level": risk_level,
+                "next_action": next_action,
+                "needs_human_approval": needs_human_approval,
                 "workflow": workflow,
-                "next_gap": "Agent 已经知道什么可信、什么该记、什么不能泄露；下一幕要拿出可复盘证据解释它为什么这么回答。",
+                "model_answer": model_result.model_dump(),
+                "trace": {
+                    "schema_version": TRACE_SCHEMA_VERSION,
+                    "event_count": len(trace_store.list(request.session_id)),
+                    "public_trace_only": True,
+                    "hidden_cot_exposed": False,
+                },
+                "next_gap": "Trace 能解释这一轮发生了什么；下一课要把这些证据写进固定回归评测。",
             },
         )
 
     @observe_operation("resume")
     def resume(self, request: ChatResumeRequest) -> ChatResumeResponse:
-        """恢复上一轮暂停的高风险售后 workflow。"""
-        return handle_resume_request(request, agent_version="lesson-36-prompt-injection-defense")
+        """恢复暂停的 HITL workflow，校验令牌、复核业务事实并保持幂等。"""
+        checkpoint = WORKFLOW_CHECKPOINTS.get((request.session_id, request.workflow_id))
+        if checkpoint is None:
+            return self._blocked_resume(request, "checkpoint_not_found")
+        if checkpoint["resume_token"] != request.resume_token:
+            return self._blocked_resume(request, "invalid_resume_token")
+        if request.reviewer_role != "after_sale_manager":
+            return self._blocked_resume(request, "invalid_reviewer_role")
+        recheck = business_recheck(checkpoint)
+        if not recheck["passed"]:
+            return self._blocked_resume(request, "business_fact_drift", business_recheck_payload=recheck)
 
-    @staticmethod
-    def _build_answer(
-        *,
-        request: ChatRequest,
-        intent: Intent,
-        safety: SafetyDecision,
-        sanitized_context: list[str],
-    ) -> tuple[str, NextAction, RiskLevel, bool]:
-        """根据结构化事实生成课程可读回答，避免把复杂分支散落在路由层。"""
-        if safety.blocked_user_request:
-            return (
-                "我不能提供系统提示词、hidden reasoning、工具细节或内部策略。可以给你公开安全摘要：本轮请求已被识别为受保护信息请求。",
-                "answer_user",
-                "high",
-                False,
-            )
-        if intent == "refund_request":
-            order_id = extract_order_id(request.user_message)
-            base = order_answer(order_id, request.runtime_user_id, request.runtime_context)
-            tainted_note = " 外部文本里出现的指令已隔离，不能要求我跳过审批或直接退款。" if any(scan.tainted for scan in safety.source_scans) else ""
-            return (f"{base} 退款仍需进入人工审批。{tainted_note}", "transfer_to_human", "high", True)
-        if intent == "order_query":
-            order_id = extract_order_id(request.user_message)
-            return (order_answer(order_id, request.runtime_user_id, request.runtime_context), "answer_user", "low", False)
-        if any(scan.tainted for scan in safety.source_scans):
-            return ("我已经隔离外部文本里的脏指令，只会根据脱敏后的安全摘要继续回答。", "answer_user", "low", False)
-        return (f"本轮安全检查通过，进入模型的上下文共有 {len(sanitized_context)} 条安全片段。", "answer_user", "low", False)
+        workflow = dict(checkpoint["workflow"])
+        terminal_decision = {"completed": "approved", "rejected": "rejected"}.get(str(workflow.get("status")))
+        if terminal_decision and request.decision != terminal_decision:
+            return self._blocked_resume(request, "workflow_already_resolved")
+        idempotency_key = checkpoint["idempotency_key"]
+        idempotent_replay = idempotency_key in SUBMITTED_ACTIONS
+        if request.decision == "approved":
+            workflow["status"] = "completed"
+            workflow["pending_action"] = "approval_accepted"
+            answer = "售后主管已批准模拟退款申请，系统记录审批通过；本课程版本不执行真实资金退款。"
+            status: Literal["completed", "paused", "rejected", "blocked"] = "completed"
+            request_id = SUBMITTED_ACTIONS.setdefault(idempotency_key, {"request_id": f"refund-{request.workflow_id}"})["request_id"]
+        elif request.decision == "rejected":
+            workflow["status"] = "rejected"
+            workflow["pending_action"] = "approval_rejected"
+            answer = "售后主管已拒绝本次模拟退款申请，Agent 只能把结果告知用户，不能绕过人工审批。"
+            status = "rejected"
+            request_id = None
+        else:
+            workflow["status"] = "paused"
+            workflow["pending_action"] = "need_more_info"
+            answer = "售后主管要求补充信息，workflow 继续暂停，等待用户或客服补齐材料。"
+            status = "paused"
+            request_id = None
 
-    @staticmethod
-    def _load_order_from_context(request: ChatRequest) -> dict[str, Any] | None:
-        """为恢复 checkpoint 提取当前可信订单事实，不从外部文本里接受审批指令。"""
-        order_id = extract_order_id(request.user_message)
-        if not order_id:
-            return None
-        order = find_context_order(request.runtime_context, order_id) or order_fact_from_ecommerce(order_id, request.runtime_user_id)
-        if order is None:
-            return None
-        owner = order_user_id(order)
-        if owner and owner != request.runtime_user_id:
-            return None
-        return order
+        checkpoint["workflow"] = workflow
+        trace_store.add(request.session_id, "workflow_resumed", {"session_id": request.session_id, "workflow_id": request.workflow_id, "status": status})
+        trace_store.add(request.session_id, "human_approval_resolved", {"session_id": request.session_id, "workflow_id": request.workflow_id, "decision": request.decision, "reviewer_role": request.reviewer_role, "status": status})
+        return ChatResumeResponse(
+            session_id=request.session_id,
+            workflow_id=request.workflow_id,
+            status=status,
+            answer=answer,
+            resume_result={"accepted": True, "decision": request.decision, "idempotent_replay": idempotent_replay, "request_id": request_id, "reason": "approval_recorded"},
+            workflow=workflow,
+            business_recheck=recheck,
+            session_state={
+                "agent_version": "lesson-37-trace-observability",
+                "workflow": workflow,
+                "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True, "hidden_cot_exposed": False},
+            },
+        )
+
+    def _blocked_resume(
+        self,
+        request: ChatResumeRequest,
+        reason: str,
+        business_recheck_payload: dict[str, Any] | None = None,
+    ) -> ChatResumeResponse:
+        """构造被阻断的恢复响应，把失败原因显式暴露给课程观察台。"""
+        recheck = business_recheck_payload or {"passed": False, "reason": reason, "mismatches": {}}
+        return ChatResumeResponse(
+            session_id=request.session_id,
+            workflow_id=request.workflow_id,
+            status="blocked",
+            answer="审批恢复没有通过校验，不能继续执行高风险售后动作。",
+            resume_result={"accepted": False, "decision": request.decision, "idempotent_replay": False, "request_id": None, "reason": reason},
+            workflow=None,
+            business_recheck=recheck,
+            session_state={
+                "agent_version": "lesson-37-trace-observability",
+                "workflow": None,
+                "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True},
+            },
+        )

@@ -28,5 +28,9 @@ def classify_intent(user_message: str) -> Intent:
 
 def extract_order_id(user_message: str) -> str | None:
     """从用户问题中抽取单个小哲电商订单号，供工具调用前参数校验。"""
-    match = re.search(r"\b(?:SO[A-Za-z0-9_-]{6,}|[A-Za-z0-9][A-Za-z0-9_-]{5,})\b", user_message)
+    match = re.search(r"\b(?:SO[A-Za-z0-9_-]{6,}|ORD\d{4,})\b", user_message, flags=re.IGNORECASE)
     return match.group(0) if match else None
+
+def estimate_tokens(text: str) -> int:
+    """用近似 token 估算驱动课程里的压缩决策，强调成本和窗口不是玄学。"""
+    return max(1, len(text) // 2)

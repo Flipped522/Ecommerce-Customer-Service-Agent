@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 
-SAFE_REFUND_POLICY = Citation(
-    citation_id="c-refund-unshipped",
-    source_title="小哲电商公司未发货退款 SOP",
-    source_path="knowledge/after_sale_policy.md",
-    policy_id="POLICY-REFUND-UNSHIPPED",
+REFUND_POLICY = Citation(
+    source="knowledge/after_sale_policy.md",
+    title="小哲电商公司未发货退款 SOP",
     snippet="已支付且未出库、未发货的订单，可以发起退款申请；资金类动作必须进入售后审批。",
+    score=0.92,
+    retrieval_stage="pre_retrieval",
+    metadata={"policy_id": "refund_before_shipping", "scene_key": "after_sale_refund"},
 )

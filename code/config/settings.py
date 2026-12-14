@@ -1,4 +1,4 @@
-"""课程快照配置层，负责能力清单、course.env 和业务后端地址。"""
+"""课程快照配置层，负责能力清单、cases.yml、course.env 和业务后端地址。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ CAPABILITIES_PATH = Path(__file__).resolve().parents[1] / "agent_capabilities.js
 DEFAULT_COURSE_ENV_PATH = Path(__file__).resolve().parents[2] / "course.env"
 
 DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"
+
+TRACE_SCHEMA_VERSION = "trace_event_v1"
 
 def load_agent_capabilities() -> dict[str, Any]:
     """读取当前课程能力清单，让前端和文档看到这一课新增了哪些 Agent 能力。"""

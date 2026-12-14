@@ -16,9 +16,10 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson36Agent
+from agents.customer_service_agent import Lesson37Agent
+from observability.trace import trace_store
 
-app = FastAPI(title="Lesson 36 Xiaozhe Agent Prompt Injection Defense")
+app = FastAPI(title="Lesson 37 Xiaozhe Agent Trace Observability")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,12 +29,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson36Agent()
+agent = Lesson37Agent()
 
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照健康检查。"""
-    return {"status": "ok", "lesson": "36"}
+    return {"status": "ok", "lesson": "37"}
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
@@ -47,5 +48,10 @@ def chat(request: ChatRequest) -> ChatResponse:
 
 @app.post("/chat/resume")
 def chat_resume(request: ChatResumeRequest) -> ChatResumeResponse:
-    """恢复暂停中的高风险 workflow。"""
+    """恢复一个暂停在 HITL 节点的售后 workflow。"""
     return agent.resume(request)
+
+@app.get("/sessions/{session_id}/trace")
+def session_trace(session_id: str) -> list[dict[str, Any]]:
+    """返回指定会话的公开 Trace 事件。"""
+    return [event.model_dump() for event in trace_store.list(session_id)]
