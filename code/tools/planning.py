@@ -26,8 +26,8 @@ def classify_intent(user_message: str) -> Intent:
     """用轻量规则识别本轮意图，避免高风险动作直接进入普通回答。"""
     if any(term in user_message for term in ["退款", "退钱", "退货", "取消订单"]):
         return "refund_request"
-    if any(term in user_message for term in ["VIP", "会员", "黑卡", "权益", "补偿"]):
+    if any(term in user_message for term in ["VIP", "会员", "权益"]):
         return "member_query"
-    if any(term in user_message for term in ["订单", "物流", "快递", "当前订单", "这个订单"]):
+    if any(term in user_message for term in ["订单", "物流", "当前订单", "这个订单", "刚才那个"]):
         return "order_query"
     return "general_chat"

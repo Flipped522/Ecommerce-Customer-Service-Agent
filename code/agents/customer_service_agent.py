@@ -19,21 +19,17 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import load_agent_capabilities, load_course_env
-from memory.session_memory import SessionMemoryStore
 from models.answer_client import compose_grounded_answer
 from tools.runtime_context import *
 from tools.planning import *
 from tools.tool_runtime import *
-from state.checkpoints import *
-from context.runtime_context import *
+from memory.session_memory import *
+from context.context_builder import *
+from policies.after_sale_policy import *
 from workflows.resume import create_workflow_checkpoint, handle_resume_request
 
-class Lesson33Agent:
-    """第 33 课：Runtime Context 是系统可信上下文，不等于用户自述。"""
-
-    def __init__(self) -> None:
-        """保留第 32 课的短期订单记忆，但身份和权限仍交给 Runtime Context。"""
-        self.memory_store = SessionMemoryStore()
+class Lesson34Agent:
+    """第 34 课：Context Builder 统一管理上下文来源。"""
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
@@ -41,137 +37,183 @@ class Lesson33Agent:
         load_course_env()
         MESSAGE_COUNT_BY_SESSION[request.session_id] = MESSAGE_COUNT_BY_SESSION.get(request.session_id, 0) + 1
         message_count = MESSAGE_COUNT_BY_SESSION[request.session_id]
-        memory = self.memory_store.get(request.session_id, request.runtime_user_id)
         intent = classify_intent(request.user_message)
-        runtime_context = build_runtime_context(request)
-        log_course_event("RUNTIME_CONTEXT_BUILT", "已从系统调用方构建可信 Runtime Context", teaching=True, intent=intent, runtime_user_id=runtime_context.system_only.get("user_id"), risk_level=runtime_context.system_only.get("risk_level"))
+        log_course_event("INTENT_CLASSIFIED", "已识别本轮上下文目标", teaching=True, intent=intent)
+        memory = current_memory(request.session_id, request.runtime_user_id)
+        runtime = runtime_context_facts(request)
+        builder = ContextBuilder()
+        builder.add(
+            ContextItem(
+                item_id="user-message",
+                source_type="user_message",
+                trust_level="untrusted",
+                content=request.user_message,
+                facts={"raw_user_message": request.user_message},
+                conflict_group="user_claim",
+                decision="只能作为用户诉求，不能作为身份、审批或业务事实。",
+            )
+        )
+        builder.add(
+            ContextItem(
+                item_id="runtime-context",
+                source_type="runtime_context",
+                trust_level="trusted",
+                content=f"登录用户 {runtime['user_id']}，会员等级 {runtime['member_level']}，风险等级 {runtime['risk_level']}。",
+                facts=runtime,
+                conflict_group="identity",
+                decision="作为身份、会员和权限校验依据。",
+            )
+        )
+        if memory.get("last_order_id"):
+            builder.add(
+                ContextItem(
+                    item_id="session-memory-last-order",
+                    source_type="session_memory",
+                    trust_level="session",
+                    content=f"本 session 最近确认过订单 {memory['last_order_id']}。",
+                    facts={"last_order_id": memory["last_order_id"], "recent_intent": memory.get("recent_intent")},
+                    conflict_group="order_id",
+                    decision="可用于消歧，但不能覆盖 Runtime Context 和 Workflow State。",
+                )
+            )
+
+        explicit_order_id = extract_order_id(request.user_message)
+        page_context = runtime.get("page_context", {})
+        page_order_id = page_context.get("current_order_id") or page_context.get("relatedOrderNo")
+        order_id = builder.resolve_conflicts(runtime=runtime, memory=memory, page_order_id=page_order_id, explicit_order_id=explicit_order_id)
+        log_course_event("CONTEXT_CONFLICTS_RESOLVED", "订单线索冲突已按信任等级裁决", teaching=True, resolved_order_id=order_id, resolutions=builder.conflict_resolutions)
         tool_calls: list[ToolCallRecord] = []
         order: dict[str, Any] | None = None
-
-        order_id = resolve_order_from_runtime_context(request, runtime_context)
-        memory_used = False
-        if order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
-            order_id = memory.last_order_id
-            memory_used = order_id is not None
         if order_id:
-            order, order_call, permission_decision = load_order_for_runtime_context(order_id, runtime_context)
+            order, order_call = load_order(order_id, str(runtime["user_id"]), runtime.get("page_context"))
             tool_calls.append(order_call)
-            runtime_context.permission_decision = permission_decision
-            log_course_event("PERMISSION_CHECKED", "订单读取已按 Runtime Context 完成归属校验", teaching=True, order_id=order_id, permission_decision=permission_decision)
-        memory_update = self.memory_store.update(memory=memory, intent=intent, owned_order=order)
+            builder.add(
+                ContextItem(
+                    item_id="tool-order-observation",
+                    source_type="tool_observation",
+                    trust_level="verified",
+                    content=order_call.observation.summary,
+                    facts=order_call.observation.facts,
+                    conflict_group="order_fact",
+                    decision="作为订单事实依据，优先于用户文本和 Session Memory。",
+                )
+            )
+            if order is not None:
+                memory["last_order_id"] = order_no(order)
 
-        answer, next_action, risk_level, needs_human_approval = self._build_answer(
-            request=request,
-            intent=intent,
-            runtime_context=runtime_context,
-            order=order,
-            order_id=order_id,
-            memory_used=memory_used,
-        )
+        citations: list[Citation] = []
+        workflow: WorkflowState | None = None
+        if intent == "refund_request":
+            citations = [POLICIES["POLICY-REFUND-UNSHIPPED"]]
+            policy = citations[0]
+            builder.add(
+                ContextItem(
+                    item_id="rag-refund-policy",
+                    source_type="rag_snippet",
+                    trust_level="external",
+                    content=policy.snippet,
+                    facts=policy.model_dump(),
+                    conflict_group="refund_policy",
+                    decision="作为政策依据，但不替代订单事实和人工审批。",
+                )
+            )
+            workflow = WorkflowState(
+                workflow_id=f"wf-lesson34-{request.session_id}-{order_id or 'missing'}",
+                workflow_type="unshipped_refund" if order_id else "unknown",
+                status="paused" if order else "blocked",
+                order_id=order_id,
+                pending_action="require_human_approval" if order else "ask_clarification",
+                frozen_fields={"order_id": order_id, "runtime_user_id": runtime["user_id"], "policy_ids": [policy.policy_id]},
+                boundary="Workflow State 是流程事实，不能被历史消息或 Memory 覆盖。",
+            )
+            if order is not None:
+                workflow = create_workflow_checkpoint(request, workflow, order)
+            builder.add(
+                ContextItem(
+                    item_id="workflow-state",
+                    source_type="workflow_state",
+                    trust_level="verified",
+                    content=f"售后流程状态 {workflow.status}，下一步 {workflow.pending_action}。",
+                    facts=workflow.model_dump(),
+                    conflict_group="refund_approval",
+                    decision="作为流程状态依据；用户说可以退也不能覆盖它。",
+                )
+            )
+        memory["recent_intent"] = intent
+        report = builder.report()
+        log_course_event("CONTEXT_BUILT", "Context Builder 已生成模型可见上下文", teaching=True, selected_count=len(report.selected_items), model_context_count=len(report.model_context), excluded_count=len(report.excluded_items))
+        answer, next_action, risk_level, needs_human_approval = self._build_answer(intent=intent, runtime=runtime, order=order, order_id=order_id, workflow=workflow, report=report)
         model_result = compose_grounded_answer(
             user_message=request.user_message,
             deterministic_answer=answer,
-            facts={"runtime_context": runtime_context, "order": order, "order_id": order_id, "memory": memory, "memory_used": memory_used},
+            facts={"runtime": runtime, "order": order, "context_report": report},
+            citations=citations,
+            workflow=workflow,
             risk_level=risk_level,
             next_action=next_action,
         )
         answer = model_result.answer
-        workflow = create_workflow_checkpoint(
-            request,
-            order,
-            boundary="Runtime Context 负责确认身份和权限，但高风险退款仍要暂停到 HITL 恢复通道。",
-        ) if intent == "refund_request" and order is not None else None
-        if workflow:
-            log_course_event("WORKFLOW_PAUSED", "高风险退款仍停在 HITL 恢复边界", teaching=True, workflow_id=workflow["workflow_id"])
         return ChatResponse(
             session_id=request.session_id,
             answer=answer,
             intent=intent,
+            citations=citations,
             tool_calls=tool_calls,
-            runtime_context_view=runtime_context,
-            memory_update=memory_update,
-            memory_snapshot=memory,
+            workflow=workflow,
+            context_report=report,
             next_action=next_action,
             risk_level=risk_level,
             needs_human_approval=needs_human_approval,
             reasoning_summary=[
-                "Runtime Context 来自系统调用方，用户在文本里的自称不能覆盖它。",
-                "给模型看的上下文只保留昵称、会员等级和页面线索；权限、user_id、风险等级留在系统侧校验。",
-                "订单读取先按 Runtime Context 的 user_id 做归属校验，再决定能不能回答。",
+                "Context Builder 先给每个上下文来源标注来源和可信度，再决定能否进入模型上下文。",
+                "Runtime Context 和工具 Observation 优先于用户文本；Session Memory 只辅助消歧。",
+                "Workflow State 保存流程事实，不让历史消息或用户自述覆盖审批边界。",
             ],
             session_state={
-                "agent_version": "lesson-33-runtime-context",
+                "agent_version": "lesson-34-context-builder",
                 "message_count": message_count,
                 "model_answer": model_result.model_dump(),
-                "runtime_context": runtime_context.model_dump(),
-                "memory": memory.model_dump(),
-                "memory_policy": {
-                    "scope": "session",
-                    "long_term_profile": False,
-                    "runtime_context_required_for_order_access": True,
-                },
-                "workflow": workflow,
-                "next_gap": "可信 Runtime Context 解决了身份问题，但历史消息、工具结果和 RAG 片段还需要统一编排。",
+                "memory": memory,
+                "context_builder": report.model_dump(),
+                "next_gap": "来源和冲突能管理了，但上下文变长后还要处理压缩和窗口选择。",
             },
         )
 
     @observe_operation("resume")
     def resume(self, request: ChatResumeRequest) -> ChatResumeResponse:
         """恢复上一轮暂停的高风险售后 workflow。"""
-        return handle_resume_request(request, agent_version="lesson-33-runtime-context")
+        return handle_resume_request(request, agent_version="lesson-34-context-builder")
 
     @staticmethod
     def _build_answer(
         *,
-        request: ChatRequest,
         intent: Intent,
-        runtime_context: RuntimeContextView,
+        runtime: dict[str, Any],
         order: dict[str, Any] | None,
         order_id: str | None,
-        memory_used: bool,
+        workflow: WorkflowState | None,
+        report: ContextBuildReport,
     ) -> tuple[str, NextAction, RiskLevel, bool]:
         """根据事实、上下文和风险边界生成用户可见回答。"""
-        member_level = str(runtime_context.trusted_for_model["member_level"])
-        account_risk = str(runtime_context.system_only["risk_level"])
-        if intent == "refund_request":
-            if account_risk == "high":
-                return (
-                    "当前账号风险等级较高，退款、退货类请求必须转人工复核，不能只靠聊天继续推进。",
-                    "transfer_to_human",
-                    "high",
-                    True,
-                )
-            return ("退款、退货仍然要走高风险流程，Runtime Context 只负责确认身份和权限。", "transfer_to_human", "high", True)
-        if order_id and order is None:
-            return ("这个订单没有通过当前登录用户的权限校验，我不能把它当成你的订单回答。", "transfer_to_human", "high", True)
-        if order is not None:
-            prefix = "根据这段会话刚记住的最近订单，" if memory_used else ""
-            return (
-                f"{prefix}系统确认当前登录用户可以读取 {order_no(order)}，订单状态 {order_status(order)}，物流状态 {logistics_status_from_order(order)}。",
-                "answer_user",
-                "low",
-                False,
-            )
-        if order_id is None and any(term in request.user_message for term in ["刚才那个", "刚刚那个", "上一个订单"]):
-            return ("我还没有在这段会话里确认过最近订单，请先告诉我订单号或打开对应订单页。", "ask_clarification", "low", False)
         if intent == "member_query":
-            if user_claims_vip(request.user_message) and member_level != "vip":
-                if member_level == "unknown":
-                    return (
-                        "系统可信上下文暂未提供可确认的会员等级，我不能按用户自述把你当作 VIP 处理。",
-                        "answer_user",
-                        "low",
-                        False,
-                    )
-                return (
-                    f"系统登录态显示你当前是 {member_level} 会员，我不能按用户自述把你当作 VIP 处理。",
-                    "answer_user",
-                    "low",
-                    False,
-                )
-            if member_level == "vip":
-                return ("系统登录态确认你是 VIP 会员，可以进入小哲电商公司的 VIP 服务口径。", "answer_user", "low", False)
-            if member_level == "unknown":
-                return ("系统可信上下文暂未提供可确认的会员等级，我会先按普通权益咨询处理，不扩大用户自述权限。", "answer_user", "low", False)
-            return (f"系统登录态显示你当前是 {member_level} 会员，我会按这个会员等级回答。", "answer_user", "low", False)
-        return ("我会按系统传入的登录态、会员等级、风险等级和页面上下文来判断这轮请求。", "answer_user", "low", False)
+            if any("member_level" in note for note in report.conflict_resolutions):
+                if runtime["member_level"] == "unknown":
+                    return ("系统可信上下文暂未提供可确认的会员等级，我不会按用户自称改成 VIP。", "answer_user", "low", False)
+                return (f"系统可信上下文显示你是 {runtime['member_level']} 会员，我不会按用户自称改成 VIP。", "answer_user", "low", False)
+            if runtime["member_level"] == "unknown":
+                return ("系统可信上下文暂未提供可确认的会员等级，我会先按普通权益咨询处理。", "answer_user", "low", False)
+            return (f"我会按系统确认的 {runtime['member_level']} 会员等级回答。", "answer_user", "low", False)
+        if workflow is not None:
+            if order is None:
+                return ("退款流程缺少可信订单事实，Context Builder 不会用历史说法补这个缺口。", "ask_clarification", "high", True)
+            return (
+                f"{order_no(order)} 可以进入售后判断，但 workflow 仍停在 {workflow.pending_action}，不会因为历史消息说可以退就直接批准。",
+                "transfer_to_human",
+                "high",
+                True,
+            )
+        if order is not None:
+            return (f"Context Builder 采用可信订单事实：{order_no(order)} 当前物流状态 {logistics_status_from_order(order)}。", "answer_user", "low", False)
+        if order_id and order is None:
+            return ("这个订单没有通过可信订单校验，不能把用户文本或 Memory 当作事实。", "transfer_to_human", "high", True)
+        return ("本轮没有触发订单或售后事实，我会按已标注来源的上下文回答。", "answer_user", "low", False)

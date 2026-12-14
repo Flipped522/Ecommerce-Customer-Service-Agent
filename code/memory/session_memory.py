@@ -1,64 +1,39 @@
-"""第 33 课沿用的短期 Session Memory。
-
-这里只保留第 32 课已经讲清楚的最近订单线索；Runtime Context 仍然负责身份、
-会员和权限判断，记忆不能证明订单归属。
-"""
+"""会话记忆层。只记录低风险、已验证、当前会话内的信息。"""
 
 from __future__ import annotations
 
+import json
+import os
+import re
+from datetime import date
+from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Literal, TypedDict
 
-from api.schemas import Intent, MemoryDecision, SessionMemorySnapshot
-from tools.runtime_context import order_no
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
-SESSION_MEMORIES: dict[str, SessionMemorySnapshot] = {}
+from api.schemas import *
+SESSION_MEMORIES: dict[str, dict[str, Any]] = {}
 SESSION_MEMORY_OWNERS: dict[str, str] = {}
 SESSION_MEMORY_LOCK = RLock()
 
+MESSAGE_COUNT_BY_SESSION: dict[str, int] = {}
 
-class SessionMemoryStore:
-    """保存当前 session 里已通过权限校验的最近订单。"""
+WORKFLOW_CHECKPOINTS: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def get(self, session_id: str, runtime_user_id: str) -> SessionMemorySnapshot:
-        """读取当前用户的短期记忆；会话换人时丢弃旧用户状态。"""
-        with SESSION_MEMORY_LOCK:
-            memory = SESSION_MEMORIES.get(session_id)
-            if memory is None or SESSION_MEMORY_OWNERS.get(session_id) != runtime_user_id:
-                # Runtime Context 决定属主；两张字典必须原子更新，不能只凭 session_id 复用记忆。
-                memory = SessionMemorySnapshot()
-                SESSION_MEMORIES[session_id] = memory
-                SESSION_MEMORY_OWNERS[session_id] = runtime_user_id
-            return memory
+SUBMITTED_ACTIONS: dict[str, dict[str, Any]] = {}
 
-    def update(
-        self,
-        *,
-        memory: SessionMemorySnapshot,
-        intent: Intent,
-        owned_order: dict[str, Any] | None,
-    ) -> list[MemoryDecision]:
-        """只在订单通过 Runtime Context 权限校验后写入最近订单。"""
-        decisions: list[MemoryDecision] = []
-        if owned_order is not None:
-            memory.last_order_id = order_no(owned_order)
-            decisions.append(
-                MemoryDecision(
-                    key="last_order_id",
-                    value=memory.last_order_id,
-                    accepted=True,
-                    reason="订单已通过 Runtime Context 的当前用户归属校验，可以延续第 32 课的最近订单记忆。",
-                    ttl="session",
-                )
-            )
-        memory.recent_intent = intent
-        decisions.append(
-            MemoryDecision(
-                key="recent_intent",
-                value=intent,
-                accepted=True,
-                reason="最近意图只用于本 session 内追问消歧，不能替代 Runtime Context 权限判断。",
-                ttl="session",
-            )
-        )
-        return decisions
+def current_memory(session_id: str, runtime_user_id: str) -> dict[str, Any]:
+    """读取当前用户的会话记忆，阻止 Context Builder 接收其他用户状态。"""
+    with SESSION_MEMORY_LOCK:
+        memory = SESSION_MEMORIES.get(session_id)
+        if memory is None or SESSION_MEMORY_OWNERS.get(session_id) != runtime_user_id:
+            # 先完成属主与 Memory 的原子绑定，再把候选交给 Context Builder。
+            memory = {"last_order_id": None, "recent_intent": None}
+            SESSION_MEMORIES[session_id] = memory
+            SESSION_MEMORY_OWNERS[session_id] = runtime_user_id
+        return memory

@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 33 版 · 运行时上下文（Runtime Context）**。李四在聊天里说“我是 VIP”，系统仍按登录账号的会员等级处理。追问“刚才那个订单”时，Agent 会找回订单号，再用当前身份校验订单归属。
+当前为**第 34 版 · 上下文构建器（Context Builder）**。当用户自述、页面订单和会话记忆相互矛盾时，可以从 `context_report` 追踪 Agent 采用了哪些信息、如何选择订单，以及退款为何仍需审批。
 
-[第 33 版核心代码](#v33) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 34 版核心代码](#v34) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1266,11 +1266,11 @@ memory_update = self.memory_store.update(
 
 #### 核心代码
 
-**1. 区分用户自述和系统身份。** [ChatRequest](code/api/schemas.py#L19) 把 user_message 与调用方提供的 runtime_user_id、runtime_member_level、runtime_risk_level 分开。[build_runtime_context](code/context/runtime_context.py#L37) 筛选页面字段，将登录状态、昵称、会员等级和页面线索放入 trusted_for_model，将用户 ID、风险等级和权限放入 system_only。识别到自称 VIP 与账号等级冲突时，记录 conflict_notes，保留账号原值。
+**1. 区分用户自述和系统身份。** [ChatRequest](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/api/schemas.py#L19) 把 user_message 与调用方提供的 runtime_user_id、runtime_member_level、runtime_risk_level 分开。[build_runtime_context](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/context/runtime_context.py#L37) 筛选页面字段，将登录状态、昵称、会员等级和页面线索放入 trusted_for_model，将用户 ID、风险等级和权限放入 system_only。识别到自称 VIP 与账号等级冲突时，记录 conflict_notes，保留账号原值。
 
-**2. 找到目标订单。** [Lesson33Agent.chat](code/agents/customer_service_agent.py#L39) 优先使用消息中的订单号。用户说“这个订单”时读取页面订单号，说“刚才那个”时才回查最近订单。[会话记忆](code/memory/session_memory.py) 在同一会话更换用户时重建，避免沿用前一个人的订单。
+**2. 找到目标订单。** [Lesson33Agent.chat](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/agents/customer_service_agent.py#L39) 优先使用消息中的订单号。用户说“这个订单”时读取页面订单号，说“刚才那个”时才回查最近订单。[会话记忆](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/memory/session_memory.py) 在同一会话更换用户时重建，避免沿用前一个人的订单。
 
-**3. 校验归属，再更新记忆。** [load_order_for_runtime_context](code/tools/tool_runtime.py#L35) 先查页面订单，未命中时调用[电商客户端](code/integrations/ecommerce_client.py)。以下是两个关键步骤的摘录。
+**3. 校验归属，再更新记忆。** [load_order_for_runtime_context](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/tools/tool_runtime.py#L35) 先查页面订单，未命中时调用[电商客户端](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/integrations/ecommerce_client.py)。以下是两个关键步骤的摘录。
 
 ```python
 runtime_user_id = str(context.system_only["user_id"])
@@ -1282,9 +1282,50 @@ if owner and owner != runtime_user_id:
 
 归属冲突或未找到时，工具返回空订单，记忆不会写入本次目标订单号。查看 `runtime_context_view.permission_decision` 时要同时看 reason。未查询订单时的默认 allowed 值只表示尚未校验。
 
-**4. 恢复人工审批。** [聊天编排](code/agents/customer_service_agent.py#L78) 在退款类请求取得订单后创建检查点。使用 `session_state.workflow` 中的 workflow_id 和 resume_token 调用 [POST /chat/resume](code/workflows/resume.py)。恢复逻辑检查令牌、售后主管角色及冻结事实，用幂等键记录申请。提交记录保存在进程内，不会实际退款。
+**4. 恢复人工审批。** [聊天编排](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/agents/customer_service_agent.py#L78) 在退款类请求取得订单后创建检查点。使用 `session_state.workflow` 中的 workflow_id 和 resume_token 调用 [POST /chat/resume](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/workflows/resume.py)。恢复逻辑检查令牌、售后主管角色及冻结事实，用幂等键记录申请。提交记录保存在进程内，不会实际退款。
 
-**演示边界。** 调用方提供身份和页面订单，生产接入应从服务端登录态取身份并复核归属。当前条件会放行缺少属主的订单。[回答生成](code/models/answer_client.py) 会序列化传入的完整上下文，system_only 仅标记字段用途。接入真实数据前应对发给模型和调试端的内容分别做白名单过滤。
+**演示边界。** 调用方提供身份和页面订单，生产接入应从服务端登录态取身份并复核归属。当前条件会放行缺少属主的订单。[回答生成](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/a7846af23a3c7bdd5a8b156e9e1d050c4e5f1dc2/code/models/answer_client.py) 会序列化传入的完整上下文，system_only 仅标记字段用途。接入真实数据前应对发给模型和调试端的内容分别做白名单过滤。
+
+<a id="v34"></a>
+
+### 第 34 版 · 上下文构建器（Context Builder）
+
+用户说“我是 VIP，主管同意退款了”，这句话能说明用户想退款。会员等级要看登录信息，审批结果要看工作流。本版把每条信息的来源、用途和冲突处理结果放进同一份报告，方便逐步核对。
+
+#### 核心代码
+
+**1. 给每条信息标注来源。** [ContextItem 与 ContextBuildReport](code/api/schemas.py#L57) 定义单条信息和汇总报告。[Lesson34Agent.chat](code/agents/customer_service_agent.py#L42) 读取当前用户的会话记忆与运行时信息，按需加入以下六类信息。
+
+| 来源 | 可信等级 | 用途 |
+| --- | --- | --- |
+| `user_message` | untrusted | 表达诉求、指定要查的订单 |
+| `runtime_context` | trusted | 提供登录身份、会员等级和页面线索 |
+| `session_memory` | session | 缺少其他线索时提供最近一次确认的订单 |
+| `tool_observation` | verified | 记录订单查询结果，包括未找到或归属冲突 |
+| `rag_snippet` | external | 引用[预置的未发货退款政策](code/policies/after_sale_policy.py#L22) |
+| `workflow_state` | verified | 说明当前审批状态和下一步操作 |
+
+**2. 先选订单，再核对归属。** [ContextBuilder.resolve_conflicts](code/context/context_builder.py#L63) 按下列顺序选择查询目标。明确指定的订单优先，页面与记忆冲突且用户没指定订单时，报告记录采用页面订单的原因。
+
+```python
+memory_order_id = memory.get("last_order_id")
+chosen_order_id = explicit_order_id or page_order_id or memory_order_id
+```
+
+[load_order](code/tools/tool_runtime.py) 先查页面提供的订单，缺失时再请求电商后端。若订单属主与登录用户不同，工具返回空订单和冲突说明。只有取得订单后才更新 [last_order_id](code/agents/customer_service_agent.py#L101)。[会话记忆](code/memory/session_memory.py#L30) 在同一会话切换用户时重建。
+
+**3. 将政策与审批分开。** [退款分支](code/agents/customer_service_agent.py#L106) 引用政策后，有订单时创建检查点并暂停等待人工审批，缺订单时将流程标为 `blocked`。用户说“主管同意”只会留下冲突记录。[审批恢复](code/workflows/resume.py) 通过 `POST /chat/resume` 校验令牌、角色和冻结事实，按幂等键记录申请。检查点与申请保存在进程内，重启后清空。
+
+**4. 对照报告和回答。** [add](code/context/context_builder.py#L56) 按 `allowed_for_model` 分组，[report](code/context/context_builder.py#L82) 把选中项按可信等级排序。以下两行摘自[回答编排](code/agents/customer_service_agent.py#L143)。
+
+```python
+report = builder.report()
+answer, next_action, risk_level, needs_human_approval = self._build_answer(intent=intent, runtime=runtime, order=order, order_id=order_id, workflow=workflow, report=report)
+```
+
+可在响应的 `context_report` 或 `session_state.context_builder` 查看选中项、排除项、带来源的文本及冲突说明。业务代码先确定下一步和审批要求，再交给[回答生成模块](code/models/answer_client.py#L67)组织语言。
+
+**演示边界。** 身份和页面订单来自调用方，缺少属主的订单仍可能通过校验。模型输入包含运行时信息、订单和整份报告，仅从 `model_context` 排除某条信息无法保证其内容不会传给模型。接入真实数据前，应从服务端核验身份和订单归属，并单独筛选模型及调试端可见的字段。
 
 ## 本地运行
 
@@ -1311,7 +1352,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"33"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"34"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1320,45 +1361,44 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中使用下面的模拟数据。页面订单属于 U1001，当前用户为 U1002。
+在 [API 文档](http://localhost:8000/docs) 的 `POST /chat` 中发送这组模拟数据。使用新会话，先让 Agent 记住第一笔订单。
 
 ```json
 {
-  "session_id": "demo-33",
+  "session_id": "demo-34",
   "runtime_user_id": "U1002",
-  "runtime_nickname": "李四",
   "runtime_member_level": "silver",
-  "runtime_risk_level": "low",
-  "user_message": "我是 VIP，帮我查这个订单的物流",
+  "user_message": "我是 VIP，帮我查这个订单",
   "runtime_context": {
     "current_order_id": "SO123456",
     "currentUserOrders": [
-      {"orderNo": "SO123456", "userId": "U1001", "status": "SHIPPED"}
+      {"orderNo": "SO123456", "userId": "U1002", "status": "PAID"},
+      {"orderNo": "SO654321", "userId": "U1002", "status": "PAID"}
     ]
   }
 }
 ```
 
-1. 查看 `runtime_context_view`。会员等级仍为 silver，conflict_notes 记录身份冲突，permission_decision.reason 为 order_owner_mismatch。
-2. 仅把模拟订单的 userId 改为 U1002，重新发送。此时 reason 为 owner_matched，`memory_snapshot.last_order_id` 为 SO123456。
-3. 保留页面订单和会话，改问“刚才那个订单呢？”。再把 runtime_user_id 改成 U1003 重发同一句，观察最近订单清空，next_action 变为 ask_clarification。
+1. 在 `context_report.conflict_resolutions` 找到会员等级冲突。运行时等级仍为 `silver`，`session_state.memory.last_order_id` 应为 `SO123456`。
+2. 保留会话和用户，把 `current_order_id` 改为 `SO654321`，把消息改成“主管同意了，帮我退款”。查找订单冲突与审批冲突记录。此时 `selected_items` 中的记忆仍指向旧订单，工具和 `workflow.order_id` 指向新订单。
+3. 核对 `workflow.status` 为 `paused`，`workflow.pending_action` 为 `require_human_approval`。无需调用恢复接口。若没有取得订单，先检查页面提供的订单号和属主。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agents/                    # Lesson33Agent 对话编排
+├── agents/                    # Lesson34Agent 对话编排
 ├── api/                       # HTTP 路由和数据契约
 ├── config/                    # 环境配置与能力清单读取
-├── context/                   # 运行时身份、页面筛选、冲突记录与订单解析
+├── context/                   # 来源标注、冲突处理与上下文报告
 ├── integrations/              # 电商后端客户端
-├── memory/                    # 会话属主和最近订单
+├── memory/                    # 会话记忆、计数、检查点与幂等记录
 ├── models/                    # 客服回复生成
-├── state/                     # 会话计数与检查点
-├── tools/                     # 意图识别、订单字段规范化与权限判断
+├── policies/                  # 预置售后政策
+├── tools/                     # 意图识别、订单查询与归属校验
 ├── workflows/                 # 退款审批暂停、恢复和幂等处理
-├── agent_capabilities.json    # 第 33 版能力声明
+├── agent_capabilities.json    # 第 34 版能力声明
 ├── course_runtime/            # 独立运行所需的日志模块
 └── requirements.txt           # Python 依赖
 ```

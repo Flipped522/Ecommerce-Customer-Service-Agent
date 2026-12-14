@@ -38,6 +38,10 @@ def order_status(order: dict[str, Any]) -> str:
         return "PENDING_SHIPMENT"
     return value
 
+def order_amount(order: dict[str, Any]) -> Any:
+    """读取订单金额，作为恢复审批时的冻结字段。"""
+    return order.get("totalAmount") or order.get("amount") or order.get("payAmount")
+
 def logistics_status_from_order(order: dict[str, Any], logistics: dict[str, Any] | None = None) -> str:
     """把订单或物流对象中的履约状态规范成统一物流状态。"""
     if isinstance(logistics, dict) and logistics.get("status"):
