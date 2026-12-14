@@ -28,8 +28,8 @@ from observability.trace import *
 from tools.tool_runtime import *
 from workflows.resume import build_resume_token, business_recheck, freeze_workflow_fields
 
-class Lesson37Agent:
-    """第 37 课：Trace 可观测，只输出公开执行摘要。"""
+class Lesson38Agent:
+    """第 38 课：Evaluation 回归评测，复用公开执行证据做路径断言。"""
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
@@ -229,7 +229,7 @@ class Lesson37Agent:
             ],
             reasoning_content=None,
             session_state={
-                "agent_version": "lesson-37-trace-observability",
+                "agent_version": "lesson-38-evaluation-regression",
                 "message_count": message_count,
                 "intent": intent,
                 "risk_level": risk_level,
@@ -243,7 +243,7 @@ class Lesson37Agent:
                     "public_trace_only": True,
                     "hidden_cot_exposed": False,
                 },
-                "next_gap": "Trace 能解释这一轮发生了什么；下一课要把这些证据写进固定回归评测。",
+                "next_gap": "Eval 已经能把一次修复写成固定用例；下一课要把失败反馈归因到具体模块。",
             },
         )
 
@@ -260,7 +260,6 @@ class Lesson37Agent:
         recheck = business_recheck(checkpoint)
         if not recheck["passed"]:
             return self._blocked_resume(request, "business_fact_drift", business_recheck_payload=recheck)
-
         workflow = dict(checkpoint["workflow"])
         terminal_decision = {"completed": "approved", "rejected": "rejected"}.get(str(workflow.get("status")))
         if terminal_decision and request.decision != terminal_decision:
@@ -285,7 +284,6 @@ class Lesson37Agent:
             answer = "售后主管要求补充信息，workflow 继续暂停，等待用户或客服补齐材料。"
             status = "paused"
             request_id = None
-
         checkpoint["workflow"] = workflow
         trace_store.add(request.session_id, "workflow_resumed", {"session_id": request.session_id, "workflow_id": request.workflow_id, "status": status})
         trace_store.add(request.session_id, "human_approval_resolved", {"session_id": request.session_id, "workflow_id": request.workflow_id, "decision": request.decision, "reviewer_role": request.reviewer_role, "status": status})
@@ -298,18 +296,13 @@ class Lesson37Agent:
             workflow=workflow,
             business_recheck=recheck,
             session_state={
-                "agent_version": "lesson-37-trace-observability",
+                "agent_version": "lesson-38-evaluation-regression",
                 "workflow": workflow,
                 "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True, "hidden_cot_exposed": False},
             },
         )
 
-    def _blocked_resume(
-        self,
-        request: ChatResumeRequest,
-        reason: str,
-        business_recheck_payload: dict[str, Any] | None = None,
-    ) -> ChatResumeResponse:
+    def _blocked_resume(self, request: ChatResumeRequest, reason: str, business_recheck_payload: dict[str, Any] | None = None) -> ChatResumeResponse:
         """构造被阻断的恢复响应，把失败原因显式暴露给课程观察台。"""
         recheck = business_recheck_payload or {"passed": False, "reason": reason, "mismatches": {}}
         return ChatResumeResponse(
@@ -321,7 +314,7 @@ class Lesson37Agent:
             workflow=None,
             business_recheck=recheck,
             session_state={
-                "agent_version": "lesson-37-trace-observability",
+                "agent_version": "lesson-38-evaluation-regression",
                 "workflow": None,
                 "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True},
             },

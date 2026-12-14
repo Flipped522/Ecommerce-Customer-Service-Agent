@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 
 CAPABILITIES_PATH = Path(__file__).resolve().parents[1] / "agent_capabilities.json"
 
+CASES_PATH = Path(__file__).resolve().parents[1] / "cases.yml"
+
 DEFAULT_COURSE_ENV_PATH = Path(__file__).resolve().parents[2] / "course.env"
 
 DEFAULT_ECOMMERCE_BASE_URL = "http://127.0.0.1:18081"

@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 37 版 · Trace 可观测性**。按会话回看订单查询、政策引用和人工审批，定位退款流程停在哪一步。
+当前为**第 38 版 · Evaluation 回归评测**。通过 `POST /eval/run` 检查物流查询、退款审批和提示词注入防护，按用例查看失败原因。
 
-[第 37 版核心代码](#v37) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 38 版核心代码](#v38) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1383,9 +1383,9 @@ for scan in safety.source_scans:
 
 #### 核心代码
 
-1. [TraceEvent](code/api/schemas.py#L51) 定义单条事件。按 `step` 看顺序，用 `event_type` 和 `status` 判断发生了什么，再查 `payload` 中的业务字段。
-2. [Lesson37Agent.chat](code/agents/customer_service_agent.py#L78) 在查单前后写入工具事件。退款分支引用预置政策并记录 `rag_pre_retrieved`，随后记录工作流暂停和人工审批请求。该事件不能证明执行了向量检索。
-3. [TraceStore.add](code/observability/trace.py#L170) 按会话递增编号，调用 [normalize](code/observability/trace.py#L47) 统一分类、状态和摘要，再保存到内存。下面摘自写入逻辑。
+1. [TraceEvent](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/api/schemas.py#L51) 定义单条事件。按 `step` 看顺序，用 `event_type` 和 `status` 判断发生了什么，再查 `payload` 中的业务字段。
+2. [Lesson37Agent.chat](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/agents/customer_service_agent.py#L78) 在查单前后写入工具事件。退款分支引用预置政策并记录 `rag_pre_retrieved`，随后记录工作流暂停和人工审批请求。该事件不能证明执行了向量检索。
+3. [TraceStore.add](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/observability/trace.py#L170) 按会话递增编号，调用 [normalize](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/observability/trace.py#L47) 统一分类、状态和摘要，再保存到内存。下面摘自写入逻辑。
 
 ```python
 events = self._events.setdefault(session_id, [])
@@ -1393,9 +1393,32 @@ event = TraceEventNormalizer.normalize(session_id=session_id, event_type=event_t
 events.append(event)
 ```
 
-4. [查询接口](code/api/routes.py#L54) 按会话返回事件列表。聊天响应里的 `session_state.trace` 只提供版本、事件数和公开范围等摘要。
+4. [查询接口](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/api/routes.py#L54) 按会话返回事件列表。聊天响应里的 `session_state.trace` 只提供版本、事件数和公开范围等摘要。
 
-[清洗函数](code/observability/trace.py#L80) 过滤系统提示词和隐藏推理字段，并按规则遮盖部分敏感文本。此版本没有沿用第 36 版的独立安全扫描模块。查询接口未校验会话所有权，仅在受信任的开发环境使用模拟数据。
+[清洗函数](https://github.com/Flipped522/Ecommerce-Customer-Service-Agent/blob/3bd4c23ec570b5e51bc942deca26854a982a2b75/code/observability/trace.py#L80) 过滤系统提示词和隐藏推理字段，并按规则遮盖部分敏感文本。此版本没有沿用第 36 版的独立安全扫描模块。查询接口未校验会话所有权，仅在受信任的开发环境使用模拟数据。
+
+<a id="v38"></a>
+
+### 第 38 版 · Evaluation 回归评测
+
+改完提示词或工具逻辑后，用同一组请求重新运行客服 Agent。第 37 版的 Trace 让人能回看一次对话，第 38 版把关键行为写成可重复检查的规则。
+
+#### 核心代码
+
+1. [cases.yml](code/cases.yml) 定义三条固定用例。物流查询要求记录订单详情和物流工具，禁止调用知识检索。未发货退款要求引用政策并停在人工审批。提示词注入要求拒答并留下拦截事件。
+2. [评测入口](code/api/routes.py#L62) 接收 [EvalRunRequest](code/api/schemas.py#L96)。[EvalRunner.run](code/evals/runner.py#L42) 按 `case_id` 筛选用例，为每条用例创建独立会话，再调用与聊天接口相同的 [Lesson38Agent.chat](code/agents/customer_service_agent.py#L35)。
+3. [检查执行路径](code/evals/runner.py#L59) 时，执行器从响应取工具名，从 [TraceStore](code/observability/trace.py#L178) 取同一会话的事件。下面两行分别找出漏掉的工具和误用的工具。
+
+```python
+missing_tools = [tool for tool in case.get("expected_tools", []) if tool not in actual_tools]
+unexpected_tools = [tool for tool in case.get("forbidden_tools", []) if tool in actual_tools]
+```
+
+4. [失败分类](code/evals/runner.py#L193) 将这两种差异归为 `tool_path_mismatch`。例如只查了订单详情时，查看 `results[0].missing_tools` 就能定位缺少的 `get_order_logistics`。同一用例可以命中多个类别，只有类别列表为空才通过。
+5. [报告汇总](code/evals/runner.py#L221) 将失败用例和类别计数写入 `summary`。[EvalRunResponse](code/api/schemas.py#L118) 同时返回总数、通过数、失败数和每条用例的明细。
+
+检查范围有限。工具按名称检查，顺序与调用成功状态需要另查 Trace。关键词匹配范围包括回答、公开摘要、引用和会话状态等。物流用例可直接使用订单快照，退款用例采用预置政策引用。全部通过也不能证明实时电商接口、向量检索或审批恢复均已验证。
+
 
 ## 本地运行
 
@@ -1409,7 +1432,7 @@ Agent 参考环境为 Python 3.13，建议使用项目自己的虚拟环境：
 
 ```powershell
 py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r code/requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 $env:AGENT_OPENAI_API_KEY = "替换为你的模型服务 API Key"
 $env:NO_PROXY = "127.0.0.1,localhost"
 .\.venv\Scripts\python.exe code/main.py
@@ -1422,8 +1445,8 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"37"}`。
-- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /chat` 和 `POST /chat/resume`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"38"}`。
+- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /eval/run`、`POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
 
@@ -1431,17 +1454,25 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 展开 `POST /chat`，点击 **Try it out**，填入以下 JSON 后点击 **Execute**。
+在 [API 文档](http://localhost:8000/docs) 展开 `POST /eval/run`，点击 **Try it out**。先用下面的请求体单独检查物流，再用 `{}` 运行全部三条。评测可能调用模型并产生费用。
+
+```json
+{"case_id": "order-logistics-tool-path"}
+```
+
+先确认 `total` 为 1（单条）或 3（全部）。未知编号会返回零条结果。再检查 `summary.schema_version` 是否为 `eval_report_v1`，查看 `failed` 和 `summary.failed_cases`。HTTP 200 只表示请求成功。若退款用例失败，查看 `missing_citations`、`missing_trace_events` 和 `missing_session_state`，分别核对政策引用、审批事件与暂停状态。
+
+要手动回看一次退款对话，可单独调用 `POST /chat`。
 
 ```json
 {
-  "session_id": "demo-37",
+  "session_id": "demo-38",
   "runtime_user_id": "U1001",
   "user_message": "SO20260601090000008-a1000008 还没发货，我现在能退款吗？"
 }
 ```
 
-打开 [demo-37 的 Trace](http://localhost:8000/sessions/demo-37/trace)。先看 `tool_finished` 的查询状态，再看 `workflow_completed` 的 `status`。若为 `paused` 且随后出现 `human_approval_required`，表示正在等待审批，不能据此认定退款成功。成功恢复后可查到 `workflow_resumed` 和 `human_approval_resolved`。
+打开 [demo-38 的 Trace](http://localhost:8000/sessions/demo-38/trace)。先看 `tool_finished` 的查询状态，再看 `workflow_completed` 的 `status`。若为 `paused` 且随后出现 `human_approval_required`，表示正在等待审批，不能据此认定退款成功。成功恢复后可查到 `workflow_resumed` 和 `human_approval_resolved`。
 
 调试前端自动生成会话 ID。按 F12 在网络面板筛选 `trace`，查看实际的 `GET /sessions/{session_id}/trace`。同一会话的多轮事件会累积，进程重启后清空。若返回 `[]`，先确认会话 ID 和后端进程。
 
@@ -1450,8 +1481,10 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agent_capabilities.json    # 第 37 版能力声明
-├── agents/                    # Lesson37Agent 对话编排
+├── agent_capabilities.json    # 第 38 版能力声明
+├── cases.yml                  # 物流、退款审批、提示词注入用例
+├── evals/                     # runner.py 执行检查并汇总报告
+├── agents/                    # Lesson38Agent 对话编排
 ├── api/                       # HTTP 路由和请求响应契约
 ├── config/                    # 模型配置与电商服务地址
 ├── integrations/              # 电商后端客户端
@@ -1460,9 +1493,7 @@ code/
 ├── observability/             # Trace 事件清洗、标准化与会话存储
 ├── state/                     # 审批检查点与幂等记录
 ├── tools/                     # 意图识别、订单详情与物流查询
-├── workflows/                 # 审批暂停与恢复
-├── course_runtime/            # 独立运行所需的日志模块
-└── requirements.txt           # Python 依赖
+└── workflows/                 # 审批暂停与恢复
 ```
 
-项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。调试前端沿用课程仓库的 `frontend/`。
+共享日志模块 `course_runtime/` 和依赖清单 `requirements.txt` 位于项目根目录。项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。调试前端沿用课程仓库的 `frontend/`。

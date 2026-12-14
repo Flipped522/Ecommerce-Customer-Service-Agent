@@ -15,11 +15,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.schemas import *
-from config.settings import load_agent_capabilities
-from agents.customer_service_agent import Lesson37Agent
+from config.settings import CASES_PATH, load_agent_capabilities
+from agents.customer_service_agent import Lesson38Agent
 from observability.trace import trace_store
+from evals.runner import EvalRunner
 
-app = FastAPI(title="Lesson 37 Xiaozhe Agent Trace Observability")
+app = FastAPI(title="Lesson 38 Xiaozhe Agent Evaluation Regression")
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,12 +30,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson37Agent()
+agent = Lesson38Agent()
+
+eval_runner = EvalRunner(agent, CASES_PATH)
 
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照健康检查。"""
-    return {"status": "ok", "lesson": "37"}
+    return {"status": "ok", "lesson": "38"}
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
@@ -55,3 +58,8 @@ def chat_resume(request: ChatResumeRequest) -> ChatResumeResponse:
 def session_trace(session_id: str) -> list[dict[str, Any]]:
     """返回指定会话的公开 Trace 事件。"""
     return [event.model_dump() for event in trace_store.list(session_id)]
+
+@app.post("/eval/run")
+def run_eval(request: EvalRunRequest) -> EvalRunResponse:
+    """运行课程评测用例。"""
+    return eval_runner.run(request.case_id)

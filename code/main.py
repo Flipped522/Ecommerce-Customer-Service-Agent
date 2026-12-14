@@ -1,8 +1,10 @@
-"""第 37 课后端入口。"""
+"""第 38 课后端入口。"""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from course_runtime.course_logging import configure_course_logging, course_access_log_enabled
 configure_course_logging(Path(__file__).resolve().parent)

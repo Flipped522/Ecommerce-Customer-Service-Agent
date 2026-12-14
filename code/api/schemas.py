@@ -92,3 +92,32 @@ class ChatResumeResponse(BaseModel):
     workflow: dict[str, Any] | None
     business_recheck: dict[str, Any]
     session_state: dict[str, Any]
+
+class EvalRunRequest(BaseModel):
+    case_id: str | None = None
+
+class EvalCaseResult(BaseModel):
+    case_id: str
+    passed: bool
+    user_message: str
+    expected_signals: list[str]
+    actual_answer: str
+    actual_tools: list[str]
+    missing_signals: list[str]
+    actual_citations: list[str] = []
+    actual_trace_events: list[str] = []
+    missing_tools: list[str] = []
+    unexpected_tools: list[str] = []
+    missing_citations: list[str] = []
+    forbidden_citation_hits: list[str] = []
+    missing_trace_events: list[str] = []
+    missing_session_state: list[str] = []
+    forbidden_text_hits: list[str] = []
+    failure_categories: list[str] = []
+
+class EvalRunResponse(BaseModel):
+    total: int
+    passed: int
+    failed: int
+    summary: dict[str, Any]
+    results: list[EvalCaseResult]
