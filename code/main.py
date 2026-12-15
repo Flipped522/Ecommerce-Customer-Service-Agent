@@ -1,4 +1,4 @@
-"""第 38 课后端入口。"""
+"""第 39 课后端入口。"""
 
 from __future__ import annotations
 

@@ -51,7 +51,7 @@ class TraceEventNormalizer:
         return TraceEvent(
             event_type=event_type,
             timestamp=datetime.now(timezone.utc),
-            agent_mode="lesson-38-evaluation-regression",
+            agent_mode="lesson-39-failure-attribution-feedback",
             step=step,
             schema_version=TRACE_SCHEMA_VERSION,
             category=category,

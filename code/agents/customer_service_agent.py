@@ -28,8 +28,8 @@ from observability.trace import *
 from tools.tool_runtime import *
 from workflows.resume import build_resume_token, business_recheck, freeze_workflow_fields
 
-class Lesson38Agent:
-    """第 38 课：Evaluation 回归评测，复用公开执行证据做路径断言。"""
+class Lesson39Agent:
+    """第 39 课：失败归因与反馈闭环，把事故回填成回归用例。"""
 
     @observe_chat
     def chat(self, request: ChatRequest) -> ChatResponse:
@@ -229,7 +229,7 @@ class Lesson38Agent:
             ],
             reasoning_content=None,
             session_state={
-                "agent_version": "lesson-38-evaluation-regression",
+                "agent_version": "lesson-39-failure-attribution-feedback",
                 "message_count": message_count,
                 "intent": intent,
                 "risk_level": risk_level,
@@ -243,7 +243,7 @@ class Lesson38Agent:
                     "public_trace_only": True,
                     "hidden_cot_exposed": False,
                 },
-                "next_gap": "Eval 已经能把一次修复写成固定用例；下一课要把失败反馈归因到具体模块。",
+                "next_gap": "失败反馈已经能绑定 trace/eval 并回填 case；下一课要治理每条路径的成本。",
             },
         )
 
@@ -296,7 +296,7 @@ class Lesson38Agent:
             workflow=workflow,
             business_recheck=recheck,
             session_state={
-                "agent_version": "lesson-38-evaluation-regression",
+                "agent_version": "lesson-39-failure-attribution-feedback",
                 "workflow": workflow,
                 "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True, "hidden_cot_exposed": False},
             },
@@ -314,7 +314,7 @@ class Lesson38Agent:
             workflow=None,
             business_recheck=recheck,
             session_state={
-                "agent_version": "lesson-38-evaluation-regression",
+                "agent_version": "lesson-39-failure-attribution-feedback",
                 "workflow": None,
                 "trace": {"schema_version": TRACE_SCHEMA_VERSION, "event_count": len(trace_store.list(request.session_id)), "public_trace_only": True},
             },

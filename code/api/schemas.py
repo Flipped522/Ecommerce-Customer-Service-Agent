@@ -121,3 +121,31 @@ class EvalRunResponse(BaseModel):
     failed: int
     summary: dict[str, Any]
     results: list[EvalCaseResult]
+
+class FeedbackRequest(BaseModel):
+    session_id: str = Field(..., description="发生反馈的会话 ID")
+    case_id: str | None = Field(default=None, description="如果这次事故能对应已有 eval case，就绑定它")
+    rating: Literal["negative", "neutral", "positive"] = "negative"
+    user_comment: str
+    observed_answer: str
+
+class FailureAttribution(BaseModel):
+    module: Literal["Prompt", "RAG", "Tool", "Context", "Workflow", "EvaluationExpectation"]
+    category: str
+    evidence: list[str]
+    suggested_fix: str
+
+class FeedbackRecord(BaseModel):
+    feedback_id: str
+    session_id: str
+    case_id: str | None
+    rating: str
+    user_comment: str
+    trace_event_names: list[str]
+    eval_failure_categories: list[str]
+    attributions: list[FailureAttribution]
+    backfilled_case: dict[str, Any]
+
+class FeedbackSubmitResponse(BaseModel):
+    record: FeedbackRecord
+    eval_report: EvalRunResponse | None = None

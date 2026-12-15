@@ -28,15 +28,16 @@ class EvalRunner:
     再检查公开响应字段和 trace 事件是否满足固定 case 的结构化期望。
     """
 
-    def __init__(self, agent: Lesson38Agent, cases_path: Path) -> None:
+    def __init__(self, agent: Lesson39Agent, cases_path: Path) -> None:
         """初始化本课服务对象，把可替换依赖固定在实例上，便于测试和课程演进。"""
         self.agent = agent
         self.cases_path = cases_path
+        self.backfilled_cases: list[dict[str, Any]] = []
 
     def load_cases(self) -> list[dict[str, Any]]:
         """读取固定评测用例，并合并本课从反馈回填的临时回归 case。"""
         payload = yaml.safe_load(self.cases_path.read_text(encoding="utf-8"))
-        return payload["cases"]
+        return [*payload["cases"], *self.backfilled_cases]
 
     @observe_evaluation
     def run(self, case_id: str | None = None) -> EvalRunResponse:

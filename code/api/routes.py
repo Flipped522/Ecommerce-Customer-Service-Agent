@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from course_runtime.course_logging import observe_operation
+
 import json
 import os
 import re
@@ -16,11 +18,12 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import CASES_PATH, load_agent_capabilities
-from agents.customer_service_agent import Lesson38Agent
+from agents.customer_service_agent import Lesson39Agent
 from observability.trace import trace_store
 from evals.runner import EvalRunner
+from feedback.attribution import BACKFILLED_CASES, FEEDBACK_RECORDS, FailureAttributor, build_backfilled_case
 
-app = FastAPI(title="Lesson 38 Xiaozhe Agent Evaluation Regression")
+app = FastAPI(title="Lesson 39 Xiaozhe Agent Failure Attribution Feedback")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,14 +33,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson38Agent()
+agent = Lesson39Agent()
 
 eval_runner = EvalRunner(agent, CASES_PATH)
+eval_runner.backfilled_cases = BACKFILLED_CASES
+
+failure_attributor = FailureAttributor()
 
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照健康检查。"""
-    return {"status": "ok", "lesson": "38"}
+    return {"status": "ok", "lesson": "39"}
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
@@ -63,3 +69,32 @@ def session_trace(session_id: str) -> list[dict[str, Any]]:
 def run_eval(request: EvalRunRequest) -> EvalRunResponse:
     """运行课程评测用例。"""
     return eval_runner.run(request.case_id)
+
+@app.post("/feedback/submit")
+@observe_operation("feedback")
+def submit_feedback(request: FeedbackRequest) -> FeedbackSubmitResponse:
+    """提交用户反馈并生成归因和回填用例。"""
+    trace_events = trace_store.list(request.session_id)
+    eval_report = eval_runner.run(request.case_id) if request.case_id else EvalRunResponse(summary={"schema_version": "eval_report_v1"}, total=0, passed=0, failed=0, results=[])
+    eval_result = eval_report.results[0] if eval_report.results else None
+    attributions = failure_attributor.attribute(
+        feedback=request,
+        trace_events=trace_events,
+        eval_result=eval_result,
+    )
+    backfilled_case = build_backfilled_case(request, attributions)
+    BACKFILLED_CASES.append(backfilled_case)
+    record = FeedbackRecord(
+        feedback_id=f"fb-{len(FEEDBACK_RECORDS) + 1}",
+        session_id=request.session_id,
+        case_id=request.case_id,
+        rating=request.rating,
+        user_comment=request.user_comment,
+        observed_answer=request.observed_answer,
+        trace_event_names=[event.event_type for event in trace_events],
+        eval_failure_categories=eval_result.failure_categories if eval_result else [],
+        attributions=attributions,
+        backfilled_case=backfilled_case,
+    )
+    FEEDBACK_RECORDS.append(record)
+    return FeedbackSubmitResponse(record=record, eval_report=eval_report)

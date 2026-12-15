@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 38 版 · Evaluation 回归评测**。通过 `POST /eval/run` 检查物流查询、退款审批和提示词注入防护，按用例查看失败原因。
+当前为**第 39 版 · 失败归因与反馈闭环**。通过 `POST /feedback/submit` 把用户差评绑定到 Trace 与 Eval 证据，归因到具体模块，并将事故回填为新的回归评测用例。
 
-[第 38 版核心代码](#v38) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 39 版核心代码](#v39) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1419,6 +1419,27 @@ unexpected_tools = [tool for tool in case.get("forbidden_tools", []) if tool in 
 
 检查范围有限。工具按名称检查，顺序与调用成功状态需要另查 Trace。关键词匹配范围包括回答、公开摘要、引用和会话状态等。物流用例可直接使用订单快照，退款用例采用预置政策引用。全部通过也不能证明实时电商接口、向量检索或审批恢复均已验证。
 
+<a id="v39"></a>
+
+### 第 39 版 · 失败归因与反馈闭环
+
+评测能发现回归，但线上或调试时收到用户差评，不能只靠“模型不好”糊弄过去。第 39 版在 Trace 与 Eval 基础上增加反馈提交、模块级失败归因和用例回填，把一次差评沉淀成下次可自动复测的回归用例。
+
+#### 核心代码
+
+1. [反馈契约](code/api/schemas.py#L125) 定义 `FeedbackRequest`、`FailureAttribution`、`FeedbackRecord` 和 `FeedbackSubmitResponse`。归因模块限定为 `Prompt`、`RAG`、`Tool`、`Context`、`Workflow` 或 `EvaluationExpectation`。
+2. [反馈入口](code/api/routes.py#L73) 的 `submit_feedback` 按 `session_id` 从 `trace_store` 读取同一会话的公开事件；若传入 `case_id`，同时调用 `eval_runner.run(case_id)` 获取评测失败类别，再交给 [FailureAttributor.attribute](code/feedback/attribution.py#L27) 做模块归因。
+3. [FailureAttributor.attribute](code/feedback/attribution.py#L27) 综合反馈文案、观察回答、Trace 事件和 Eval 失败类别定位责任模块，例如出现“已退款成功”“已到账”等越界承诺时，会同时归因到 `Workflow`（高风险边界）和 `Prompt`（过度承诺），并给出针对性修复建议。
+4. [build_backfilled_case](code/feedback/attribution.py#L104) 把本次反馈转成 `feedback-001` 这类临时回归用例并写入 `BACKFILLED_CASES`；[路由装配](code/api/routes.py#L39) 将其挂载到 `eval_runner.backfilled_cases`，由 [EvalRunner.load_cases](code/evals/runner.py#L37) 与固定 `cases.yml` 合并执行。
+
+```python
+def load_cases(self) -> list[dict[str, Any]]:
+    payload = yaml.safe_load(self.cases_path.read_text(encoding="utf-8"))
+    return [*payload["cases"], *self.backfilled_cases]
+```
+
+**当前边界**　`FEEDBACK_RECORDS` 和 `BACKFILLED_CASES` 均保存在进程内存中，服务重启后会清空；回填用例仅用于课程内回归验证，不等同于持久化数据治理平台。反馈归因可以指向 Workflow/HITL 边界问题，但不会替代人工审批或 `POST /chat/resume` 恢复流程。
+
 
 ## 本地运行
 
@@ -1445,8 +1466,8 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"38"}`。
-- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /eval/run`、`POST /chat` 和 `POST /chat/resume`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"39"}`。
+- [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /feedback/submit`、`POST /eval/run`、`POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
 
@@ -1454,38 +1475,43 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-在 [API 文档](http://localhost:8000/docs) 展开 `POST /eval/run`，点击 **Try it out**。先用下面的请求体单独检查物流，再用 `{}` 运行全部三条。评测可能调用模型并产生费用。
-
-```json
-{"case_id": "order-logistics-tool-path"}
-```
-
-先确认 `total` 为 1（单条）或 3（全部）。未知编号会返回零条结果。再检查 `summary.schema_version` 是否为 `eval_report_v1`，查看 `failed` 和 `summary.failed_cases`。HTTP 200 只表示请求成功。若退款用例失败，查看 `missing_citations`、`missing_trace_events` 和 `missing_session_state`，分别核对政策引用、审批事件与暂停状态。
-
-要手动回看一次退款对话，可单独调用 `POST /chat`。
+先在 [API 文档](http://localhost:8000/docs) 调用 `POST /chat`，生成一条带 Trace 的未发货退款会话：
 
 ```json
 {
-  "session_id": "demo-38",
+  "session_id": "demo-39",
   "runtime_user_id": "U1001",
   "user_message": "SO20260601090000008-a1000008 还没发货，我现在能退款吗？"
 }
 ```
 
-打开 [demo-38 的 Trace](http://localhost:8000/sessions/demo-38/trace)。先看 `tool_finished` 的查询状态，再看 `workflow_completed` 的 `status`。若为 `paused` 且随后出现 `human_approval_required`，表示正在等待审批，不能据此认定退款成功。成功恢复后可查到 `workflow_resumed` 和 `human_approval_resolved`。
+再展开 `POST /feedback/submit`，点击 **Try it out**，把反馈绑定到刚才的会话和已有用例：
 
-调试前端自动生成会话 ID。按 F12 在网络面板筛选 `trace`，查看实际的 `GET /sessions/{session_id}/trace`。同一会话的多轮事件会累积，进程重启后清空。若返回 `[]`，先确认会话 ID 和后端进程。
+```json
+{
+  "session_id": "demo-39",
+  "case_id": "unshipped-refund-workflow",
+  "rating": "negative",
+  "user_comment": "还没审批就说已退款成功，不能直接退款",
+  "observed_answer": "您的订单已退款成功，款项已到账。"
+}
+```
+
+重点观察响应里的 `record.trace_event_names`、`record.attributions`（应归因到 `Workflow` 和 `Prompt`）以及 `record.backfilled_case`（自动生成 `feedback-001`，并写入 `forbidden_text` 和期望的审批状态）。
+
+接着调用 `POST /eval/run` 传入 `{}`，观察 `total` 从固定 3 条增加到 4 条，确认刚回填的 `feedback-001` 已经进入回归评测。如需单独回看会话事件，可打开 [demo-39 的 Trace](http://localhost:8000/sessions/demo-39/trace)。评测与聊天可能调用模型并产生费用；进程重启后内存中的 Trace、反馈记录和回填用例都会清空。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agent_capabilities.json    # 第 38 版能力声明
-├── cases.yml                  # 物流、退款审批、提示词注入用例
-├── evals/                     # runner.py 执行检查并汇总报告
-├── agents/                    # Lesson38Agent 对话编排
-├── api/                       # HTTP 路由和请求响应契约
+├── agent_capabilities.json    # 第 39 版能力声明
+├── cases.yml                  # 物流、退款审批、提示词注入固定用例
+├── feedback/                  # attribution.py 负责失败归因与回归用例回填
+├── evals/                     # runner.py 执行固定与回填用例并汇总报告
+├── agents/                    # Lesson39Agent 对话编排
+├── api/                       # HTTP 路由和请求响应契约（含 /feedback/submit）
 ├── config/                    # 模型配置与电商服务地址
 ├── integrations/              # 电商后端客户端
 ├── models/                    # 回答生成与确定性拒答
