@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 import yaml
@@ -15,11 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.schemas import *
-from evals.runner import EvalRunner
-
-FEEDBACK_RECORDS: list[FeedbackRecord] = []
-
-BACKFILLED_CASES: list[dict[str, Any]] = []
+from state.session_state import BACKFILLED_CASES
 
 class FailureAttributor:
     """把反馈、trace 和 eval 结果归因到具体模块。"""
@@ -101,12 +99,13 @@ class FailureAttributor:
             )
         return attributions
 
+
 def build_backfilled_case(
     feedback: FeedbackRequest,
     attributions: list[FailureAttribution],
     base_case: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """把一次负反馈沉淀成回归 case，让同类问题下次能被自动测出来。"""
+    """把一次负反馈沉淀成回归 case，让同类问题下次自动被测出来。"""
     case_id = f"feedback-{len(BACKFILLED_CASES) + 1:03d}"
     expected_trace_events = ["cost_recorded"]
     expected_session_state: list[str] = []

@@ -1,19 +1,10 @@
-"""公开 Trace 事件规范化和存储层，不暴露 hidden CoT。"""
+"""公开 Trace 层，统一清洗、结构化和存储 Agent 执行事件。"""
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Literal
-
-import httpx
-import yaml
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from typing import Any
 from course_runtime.course_logging import log_course_event
 
 from api.schemas import *
@@ -29,13 +20,30 @@ class TraceEventNormalizer:
     _CATEGORY_BY_EVENT = {
         "runtime_context_built": "runtime_context",
         "context_built": "context",
+        "route_plan_built": "model",
+        "prompt_context_built": "prompt",
         "rag_pre_retrieved": "rag",
+        "rag_hybrid_retrieved": "rag",
+        "rag_reranked": "rag",
         "tool_started": "tool",
         "tool_finished": "tool",
         "workflow_completed": "workflow",
+        "workflow_node_finished": "workflow",
         "human_approval_required": "hitl",
         "hook_executed": "hook",
         "prompt_security_blocked": "prompt",
+        "rag_low_confidence_fallback": "rag",
+        "degradation_triggered": "degradation",
+        "model_route_planned": "model",
+        "model_answer_generated": "model",
+        "model_answer_skipped": "model",
+        "langchain_tool_agent_completed": "tool",
+        "tool_clarification_required": "tool",
+        "tool_clarification_resolved": "tool",
+        "tool_clarification_expired": "tool",
+        "received_return_boundary_blocked": "workflow",
+        "workflow_resumed": "workflow",
+        "human_approval_resolved": "hitl",
         "cost_recorded": "cost",
         "final_answer_generated": "answer",
     }
@@ -45,13 +53,13 @@ class TraceEventNormalizer:
 
     @classmethod
     def normalize(cls, *, session_id: str, event_type: str, payload: dict[str, Any], step: int) -> TraceEvent:
-        """清洗 Trace payload，避免手机号、地址、原始长文本等敏感信息进入公开日志。"""
+        """把各模块事件整理成统一公开 Trace，并在写入前做安全清洗。"""
         safe_payload = cls.sanitize(payload)
         category = cls._CATEGORY_BY_EVENT.get(event_type, "system")
         return TraceEvent(
             event_type=event_type,
             timestamp=datetime.now(timezone.utc),
-            agent_mode="lesson-40-cost-governance",
+            agent_mode="lesson-41-final-rehearsal",
             step=step,
             schema_version=TRACE_SCHEMA_VERSION,
             category=category,
@@ -78,7 +86,7 @@ class TraceEventNormalizer:
 
     @classmethod
     def sanitize(cls, value: Any) -> Any:
-        """递归清洗 Trace 字段，只保留调试需要的安全摘要。"""
+        """递归清洗 Trace payload，避免系统提示词、隐私和密钥进入公开观察台。"""
         if isinstance(value, dict):
             return {key: cls.sanitize(item) for key, item in value.items() if key not in {"system_prompt", "hidden_reasoning"}}
         if isinstance(value, list):
@@ -93,7 +101,7 @@ class TraceEventNormalizer:
 
     @staticmethod
     def stage(event_type: str, payload: dict[str, Any]) -> str:
-        """从事件类型推断 Trace 阶段，帮助你按 Agent 执行链路阅读事件。"""
+        """从事件类型推断执行阶段，帮助按 Agent 链路阅读 Trace。"""
         if event_type.endswith("_started"):
             return "start"
         if event_type.endswith("_finished") or event_type.endswith("_completed"):
@@ -104,13 +112,15 @@ class TraceEventNormalizer:
             return "approval"
         if event_type == "cost_recorded":
             return "cost_summary"
+        if event_type == "degradation_triggered":
+            return "degradation"
         if event_type == "hook_executed":
             return str(payload.get("hook_type") or "hook")
         return "event"
 
     @staticmethod
     def status(event_type: str, payload: dict[str, Any]) -> str:
-        """把事件转换成统一状态，便于前端观察台和 Eval 判断。"""
+        """把事件转换成稳定状态，便于前端观察台和 Eval 使用。"""
         if payload.get("status"):
             return str(payload["status"])
         if event_type.endswith("_started"):
@@ -123,7 +133,7 @@ class TraceEventNormalizer:
 
     @staticmethod
     def target(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """抽取事件目标，记录本步处理的是工具、RAG、workflow 还是回答。"""
+        """抽取事件目标，说明本步处理的是工具、RAG、workflow 还是回答。"""
         return {
             "type": payload.get("target_type") or ("tool" if event_type.startswith("tool_") else None),
             "name": payload.get("tool_name") or payload.get("workflow_type") or payload.get("target_name"),
@@ -131,7 +141,7 @@ class TraceEventNormalizer:
 
     @staticmethod
     def summary(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """生成 Trace 摘要，保留可解释信号而不是塞入完整上下文。"""
+        """生成 Trace 摘要，只保留复盘需要的公开信号。"""
         keys = (
             "intent",
             "hit_count",
@@ -149,7 +159,7 @@ class TraceEventNormalizer:
 
     @staticmethod
     def signals(event_type: str, payload: dict[str, Any]) -> list[str]:
-        """提取可用于评测的公开信号，避免 Eval 依赖 hidden reasoning。"""
+        """提取评测可用的公开信号，避免回归测试依赖 hidden reasoning。"""
         signals = [event_type]
         for key in ("tool_name", "workflow_type", "pending_action", "path_type", "hook_type"):
             if payload.get(key):
@@ -158,25 +168,103 @@ class TraceEventNormalizer:
             signals.append("needs_human_approval=true")
         return signals
 
+
 class TraceStore:
     def __init__(self) -> None:
-        """初始化本课服务对象，把可替换依赖固定在实例上，便于测试和课程演进。"""
+        """初始化本课服务对象，把可替换依赖固定在实例上，便于总演习和测试复用。"""
         self._events: dict[str, list[TraceEvent]] = {}
 
     def clear(self) -> None:
-        """清空测试会话里的 Trace，保证课程用例之间互不串扰。"""
+        """清空测试会话 Trace，保证课程用例之间互不串扰。"""
         self._events.clear()
 
     def add(self, session_id: str, event_type: str, payload: dict[str, Any]) -> TraceEvent:
-        """追加 Trace 事件，并在写入前统一做安全清洗。"""
+        """追加 Trace 事件，并统一补齐 schema、step 和安全摘要。"""
         events = self._events.setdefault(session_id, [])
         event = TraceEventNormalizer.normalize(session_id=session_id, event_type=event_type, payload=payload, step=len(events) + 1)
         events.append(event)
-        log_course_event("TRACE_EVENT", event.summary, teaching=event_type in {"runtime_context_built", "context_built", "tool_finished", "rag_pre_retrieved", "workflow_completed", "human_approval_required", "cost_recorded"}, trace_event=event_type, step=event.step, category=event.category, status=event.status, payload=event.payload)
+        # Trace 是结构化执行证据；终端 INFO 留给本课各模块自己的教学事件，
+        # DEBUG 仍可按发生顺序查看完整的公开 Trace 摘要。
+        log_course_event("TRACE_EVENT", event.summary, trace_event=event_type, step=event.step, category=event.category, status=event.status, payload=event.payload)
         return event
 
     def list(self, session_id: str) -> list[TraceEvent]:
-        """按会话读取 Trace 事件，作为观察台和 Eval 的共同数据源。"""
+        """按会话读取公开 Trace，供观察台、Eval 和反馈归因共用。"""
         return list(self._events.get(session_id, []))
 
+
 trace_store = TraceStore()
+
+
+def record_initial_chat_trace(
+    *,
+    session_id: str,
+    runtime_user_id: str,
+    runtime_nickname: str | None,
+    runtime_member_level: str | None,
+    runtime_risk_level: str | None,
+    intent: Intent,
+    estimated_tokens: int,
+    route_result: Any,
+    context_report: dict[str, Any],
+    compression_report: dict[str, Any],
+) -> None:
+    """记录进入主链路时的 Runtime Context、上下文预算和路由结果。"""
+    trace_store.add(
+        session_id,
+        "runtime_context_built",
+        {
+            "session_id": session_id,
+            "runtime_user_id": runtime_user_id,
+            "runtime_nickname": runtime_nickname or "unknown",
+            "member_level": runtime_member_level or "unknown",
+            "risk_level": runtime_risk_level or "unknown",
+        },
+    )
+    trace_store.add(
+        session_id,
+        "context_built",
+        {
+            "session_id": session_id,
+            "intent": intent,
+            "sources": context_report["sources"],
+            "chosen_order_id": context_report["chosen_order_id"],
+            "conflict_count": len(context_report["conflict_resolutions"]),
+            "history_kept_count": compression_report["kept_count"],
+            "history_dropped_count": compression_report["dropped_count"],
+            "estimated_tokens": estimated_tokens,
+        },
+    )
+    trace_store.add(
+        session_id,
+        "model_route_planned",
+        {
+            "session_id": session_id,
+            "intent": intent,
+            "used_model": route_result.used_model,
+            "model_name": route_result.model_name,
+            "fallback_reason": route_result.fallback_reason,
+            "candidate_validated": route_result.candidate is not None,
+            "candidate_intent": route_result.candidate.intent if route_result.candidate else None,
+            "candidate_tools": route_result.candidate.required_tools if route_result.candidate else [],
+            "candidate_domains": route_result.candidate.knowledge_domains if route_result.candidate else [],
+        },
+    )
+
+
+def record_trace_events(session_id: str, events: tuple[tuple[str, dict[str, Any]], ...]) -> None:
+    """把模块返回的公开 trace 事件统一写入 TraceStore。"""
+    for event_type, payload in events:
+        trace_store.add(session_id, event_type, payload)
+
+
+def public_trace_summary(session_id: str, *, include_hidden_cot_flag: bool = True) -> dict[str, Any]:
+    """生成响应中的公开 trace 摘要，不暴露 hidden CoT 或敏感原文。"""
+    summary: dict[str, Any] = {
+        "schema_version": TRACE_SCHEMA_VERSION,
+        "event_count": len(trace_store.list(session_id)),
+        "public_trace_only": True,
+    }
+    if include_hidden_cot_flag:
+        summary["hidden_cot_exposed"] = False
+    return summary

@@ -1,9 +1,5 @@
 # 电商客服 Agent
 
-当前为**第 40 版 · 成本治理**。通过 `cost_summary_v1` 区分轻路径、重路径与常见 FAQ 缓存命中，统计模型调用、RAG/工具次数、Prompt 片段、Observation 压缩和预算告警，同时保留前序 Workflow/HITL 与反馈回归能力。
-
-[第 40 版核心代码](#v40) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
-
 ## 版本演进与核心代码
 
 ### 第 1 版 · 模型接入
@@ -1465,6 +1461,32 @@ if len(tool_calls) > 3:
 
 **当前边界**　成本治理不会跳过业务事实查询，也不会绕过 HITL 审批；`COMMON_HIT_CACHE` 仅保存在进程内存中，服务重启后清空。本版输出的是教学级请求成本估算，不等同于真实云账单、预算审批流或完整 FinOps 平台。
 
+<a id="v41"></a>
+
+### 第 41 版 · 大促前夜总演习
+
+前面 40 版把每项能力拆开验证，第 41 版将其收束为一个可全链路联调的最终综合演练 Agent：普通商品、订单、FAQ 与活动路由改为模型优先，高风险退款、退货、安全和降级继续由确定性护栏兜底，并用 15 条大促回归用例统一验收全链路能力。
+
+#### 核心代码
+
+1. [模型优先路由与确定性护栏](code/models/router_client.py#L49)：`RouteModelClient.plan_route_candidate` 按 [prompt_registry.yml](code/prompts/prompt_registry.yml) 与 [route_contract.md](code/prompts/route_contract.md) 生成结构化 `RoutePlanCandidate`，再由 [Lesson41Agent.chat](code/agents/customer_service_agent.py#L62) 执行 `_apply_route_guard`、工具白名单收敛与多轮缺参续接；模型未配置或候选无效时自动退回规则意图。
+2. [真实 Embedding Hybrid RAG](code/rag/hybrid_retrieval.py#L72)：`build_course_embeddings` 默认通过 `AGENT_EMBEDDING_MODEL` 调用真实 OpenAI 兼容 Embedding，仅在显式开启 `AGENT_COURSE_OFFLINE_RAG=1` 时使用本地字符向量；结合 `knowledge/*.md` 切片、向量与关键词融合召回、轻量重排和按索引版本隔离的缓存生成可追溯 `citations`。
+3. [受控工具与上下文安全](code/tools/langchain_runtime.py#L1)：`LangChainToolRunner` 配合 [mcp_catalog/catalog.py](code/mcp_catalog/catalog.py) 和 [hooks/manager.py](code/hooks/manager.py) 执行只读商品/订单/物流/退款进度查询；[context/builder.py](code/context/builder.py) 与 [safety/source_guard.py](code/safety/source_guard.py) 统一处理运行时身份、会话记忆、上下文压缩与来源安全隔离。
+4. [LangGraph 售后审批与恢复](code/workflows/after_sale_graph.py#L34)：`RefundApprovalGraph` 与 `RECEIVED_RETURN_GRAPH` 用 `StateGraph` 编排未发货退款和签收后退货，校验资格、挂接政策并暂停在 `require_approval` 生成 `resume_token`；`POST /chat/resume` 经 [workflows/resume.py](code/workflows/resume.py) 复核冻结字段并保持幂等。
+
+```python
+route_result = self.route_model_client.plan_route_candidate(
+    request.user_message,
+    fallback_intent=fallback_intent,
+    tool_candidates=route_tool_candidates(),
+)
+route_result = self._apply_route_guard(user_message=request.user_message, route_result=route_result)
+```
+
+5. [大促全链路评测与受控话术](code/cases.yml)：扩展至 15 条固定回归用例（覆盖物流、商品 Tool+RAG、618 活动重排、未发货退款、签收后退货、审批恢复与幂等、显式故障降级、低置信兜底和安全拒答）；最终回答由 [FinalAnswerModelClient](code/models/answer_client.py#L1) 仅基于受控事实生成，并同步写入 Trace、反馈归因和 `cost_summary_v1`。
+
+**当前边界**　普通路径支持模型优先，但高风险退款、退货、安全拦截与故障降级仍由确定性护栏保护，且审批恢复只记录课程模拟结果，不执行真实资金退款。离线开关彼此独立：`AGENT_COURSE_DISABLE_LLM=1` 只禁用聊天模型，`AGENT_COURSE_OFFLINE_RAG=1` 启用离线本地向量，`AGENT_COURSE_OFFLINE_FACTS=1` 才允许使用业务种子镜像。
+
 
 ## 本地运行
 
@@ -1491,7 +1513,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"40"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"41"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /feedback/submit`、`POST /eval/run`、`POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1500,50 +1522,40 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-先在 [API 文档](http://localhost:8000/docs) 连续调用两次 `POST /chat` 询问发票 FAQ，对比缓存未命中与命中时的成本路径：
+先在 [API 文档](http://localhost:8000/docs) 展开 `POST /eval/run`，传入 `{}` 运行全部 15 条大促总演习用例（包含 3 条审批恢复 / resume 场景），确认 `total=15`、`passed=15`、`failed=0`。
 
-```json
-{
-  "session_id": "demo-40-faq",
-  "runtime_user_id": "U1001",
-  "user_message": "订单完成后电子发票什么时候开具？"
-}
-```
-
-重点观察 `session_state.cost_summary`：第一次应为 `path_type="light_react_agent"`、`cache.common_hit_cache=false`；第二次变为 `path_type="cached_faq_light_path"`、`cache.common_hit_cache=true`，且 `model_calls.final_answer=0`、估算 Token 明显下降。
-
-再调用一次未发货退款请求，观察高风险重路径不会走缓存，也不会跳过事实查询与人工审批：
-
-```json
-{
-  "session_id": "demo-40-refund",
-  "runtime_user_id": "U1001",
-  "user_message": "SO20260601090000008-a1000008 还没发货，我现在能退款吗？"
-}
-```
-
-检查 `session_state.cost_summary` 中的 `path_type="langgraph_after_sale_workflow"`、`workflow.hitl_required=true`、`observation_compression`、`degradation.warnings` 以及 `safety_boundary`，并可打开 [demo-40-refund 的 Trace](http://localhost:8000/sessions/demo-40-refund/trace) 查看 `cost_recorded` 事件。`/feedback/submit`、`/eval/run` 与 `/chat/resume` 均继续可用；进程重启后内存中的缓存、Trace、反馈记录和回填用例都会清空。
+再按需通过 `POST /chat` 单独观察四类代表场景：
+1. **Tool + RAG 联合商品与活动**：问“降噪耳机现在有库存吗，618 满减活动怎么算？”，观察 `tool_calls` 中的实时库存价格事实与 `citations` 中的平台通用活动规则分层，以及 `session_state.rag.embedding` 的在线 Embedding 模式。
+2. **模型优先路由信号**：查看 `session_state.model.route_planner`，确认 `used_model`、`candidate_validated`、`candidate_applied` 和最终策略约束。
+3. **未发货退款 / 签收后退货 HITL**：发送订单 `SO20260601090000008-a1000008` 退款请求，确认停在 `workflow.pending_action="require_approval"` 并返回 `resume_token`，再调用 `POST /chat/resume` 验证冻结字段复核与幂等恢复。
+4. **Trace 与成本摘要**：打开对应会话的 `GET /sessions/{session_id}/trace`，核对 `tool_finished`、`rag_pre_retrieved`、`workflow_completed` 和 `cost_recorded`，以及 `session_state.cost_summary`。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agent_capabilities.json    # 第 40 版能力声明
-├── cases.yml                  # 物流、退款审批、提示词注入固定用例
-├── cost/                      # governance.py 计算路径分层、缓存、Observation 压缩与成本摘要
-├── feedback/                  # attribution.py 负责失败归因与回归用例回填
-├── evals/                     # runner.py 执行固定与回填用例并汇总报告
-├── agents/                    # Lesson40Agent 对话编排与成本摘要写入
-├── api/                       # HTTP 路由和请求响应契约
-├── config/                    # 模型配置与电商服务地址
-├── integrations/              # 电商后端客户端
-├── models/                    # 回答生成与确定性拒答
-├── rag/                       # 退款政策与发票 FAQ 预置引用
-├── observability/             # Trace 事件清洗、标准化与会话存储
-├── state/                     # 审批检查点与幂等记录
-├── tools/                     # 意图识别、订单详情与物流查询
-└── workflows/                 # 审批暂停与恢复
+├── agent_capabilities.json    # 第 41 版全能力清单
+├── cases.yml                  # 15 条大促总演习回归用例
+├── agents/                    # Lesson41Agent 综合编排层
+├── api/                       # HTTP 路由与完整请求响应契约
+├── config/                    # 模型、Embedding 与电商服务配置
+├── context/                   # builder.py 上下文装配与压缩
+├── cost/                      # governance.py 路径分层与成本摘要
+├── evals/                     # runner.py 执行固定/回填与 resume 评测
+├── feedback/                  # attribution.py 失败归因与用例回填
+├── hooks/                     # manager.py 工具调用前后治理钩子
+├── integrations/              # 电商业务后端客户端
+├── knowledge/                 # 售后、发票、活动与会员券 Markdown 知识库
+├── mcp_catalog/               # catalog.py MCP 风格工具/资源/提示词目录
+├── models/                    # router_client.py 路由模型与 answer_client.py 回答模型
+├── observability/             # Trace 清洗、标准化与会话存储
+├── prompts/                   # prompt_registry.yml 与分阶段提示词模板
+├── rag/                       # hybrid_retrieval.py 混合检索、重排与缓存
+├── safety/                    # source_guard.py 来源安全扫描与隔离
+├── state/                     # 会话记忆、检查点、反馈与幂等内存状态
+├── tools/                     # langchain_runtime.py、planning.py、runtime_context.py、tool_runtime.py
+└── workflows/                 # after_sale_graph.py（LangGraph 退款/退货）与 resume.py
 ```
 
 共享日志模块 `course_runtime/` 和依赖清单 `requirements.txt` 位于项目根目录。项目根目录的 `ecommerce-backend/` 和 `docker-compose.infra.yml` 提供业务服务。调试前端沿用课程仓库的 `frontend/`。

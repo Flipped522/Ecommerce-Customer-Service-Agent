@@ -1,12 +1,14 @@
-"""成本治理层，记录缓存、prompt 片段、工具调用和 Observation 压缩。"""
+"""成本治理层，集中计算请求路径、Prompt 片段、Observation 压缩和预算信号。"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 import yaml
@@ -15,24 +17,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.schemas import *
-from rag.knowledge import *
 from tools.planning import estimate_tokens
 
-COMMON_HIT_CACHE: dict[str, dict[str, Any]] = {}
-
-def selected_prompt_fragments(intent: Intent, *, has_citations: bool, has_workflow: bool) -> list[str]:
-    """根据请求路径选择 Prompt 片段，展示成本治理会控制上下文组成。"""
-    fragments = ["role_xiaozhe_customer_service", "safety_public_answer_boundary"]
-    if intent == "order_query":
-        fragments.append("tool_observation_policy")
-    if has_citations:
-        fragments.append("rag_citation_answer_policy")
-    if has_workflow:
-        fragments.append("high_risk_after_sale_hitl_boundary")
-    return fragments
 
 def observation_compression(tool_calls: list[ToolCallTrace]) -> dict[str, Any]:
-    """压缩工具 Observation 摘要，保留调试信号但降低上下文成本。"""
+    """压缩工具 Observation 摘要，保留状态、风险和下一步，减少上下文成本。"""
     original_tokens = sum(estimate_tokens(call.output_summary) for call in tool_calls)
     # Observation 进入模型前只保留状态、下一步和风险摘要，不把工具原始结果整段塞回去。
     compressed_tokens = sum(min(12, estimate_tokens(call.output_summary)) for call in tool_calls)
@@ -44,6 +33,7 @@ def observation_compression(tool_calls: list[ToolCallTrace]) -> dict[str, Any]:
         "strategy": "keep_status_next_action_and_risk_summary",
     }
 
+
 def build_cost_summary(
     *,
     request: ChatRequest,
@@ -53,14 +43,23 @@ def build_cost_summary(
     workflow: dict[str, Any] | None,
     answer: str,
     cache_hit: bool,
+    common_cache_key: str | None = None,
+    route_model_used: bool = False,
     answer_model_used: bool = False,
+    reasoning_content_returned: bool = False,
+    reasoning_source: str | None = None,
+    degraded: bool = False,
+    degradation_reason: str | None = None,
+    prompt_fragments: list[dict[str, Any]] | None = None,
+    tool_agent_model_calls: int = 0,
 ) -> dict[str, Any]:
-    """生成请求级成本摘要，把模型、RAG、工具、缓存和预算信号集中呈现。"""
+    """生成请求级成本摘要，把模型、RAG、工具、缓存、workflow 和预算信号集中呈现。"""
     has_workflow = bool(workflow)
-    path_type = "cached_faq_light_path" if cache_hit else "langgraph_after_sale_workflow" if has_workflow else "light_react_agent"
-    fragments = selected_prompt_fragments(intent, has_citations=bool(citations), has_workflow=has_workflow)
+    used_langgraph = bool(workflow and workflow.get("used_langgraph"))
+    path_type = "cached_faq_light_path" if cache_hit else "langgraph_after_sale_workflow" if used_langgraph else "light_react_agent"
+    fragments = prompt_fragments or []
     context_tokens = estimate_tokens(request.user_message) + sum(estimate_tokens(call.output_summary) for call in tool_calls)
-    prompt_tokens = 18 * len(fragments) + sum(estimate_tokens(citation.snippet) for citation in citations)
+    prompt_tokens = sum(int(fragment.get("estimated_tokens", 0)) for fragment in fragments)
     answer_tokens = estimate_tokens(answer)
     if cache_hit:
         prompt_tokens = max(8, prompt_tokens // 3)
@@ -77,9 +76,16 @@ def build_cost_summary(
         "cost_profile": "teaching",
         "path_type": path_type,
         "model_calls": {
-            "route_planner": 1,
+            "route_planner": 1 if route_model_used else 0,
+            "tool_agent": tool_agent_model_calls,
             "final_answer": 1 if answer_model_used else 0,
             "extra_reasoning": 0,
+        },
+        "frameworks": {
+            "langchain_runnable_sequence": route_model_used or answer_model_used,
+            "langchain_create_agent": tool_agent_model_calls > 0,
+            "langgraph_state_graph": used_langgraph,
+            "offline_deterministic_fallback": not (route_model_used or answer_model_used or used_langgraph),
         },
         "tool_call_count": len(tool_calls),
         "business_tool_call_count": sum(1 for call in tool_calls if call.tool_name != "retrieve_knowledge"),
@@ -99,28 +105,38 @@ def build_cost_summary(
             "context_budget": 160,
         },
         "prompt_fragments": {
-            "selected": fragments,
+            "selected": [str(fragment.get("name")) for fragment in fragments],
+            "selections": fragments,
             "fragment_count": len(fragments),
-            "fragmentized": True,
+            "fragmentized": bool(fragments),
+            "source": "actual_model_invocations",
         },
         "cache": {
             "common_hit_cache": cache_hit,
-            "cache_key": "faq:invoice_issue" if "发票" in request.user_message else None,
+            "cache_key": common_cache_key,
             "does_not_cache_high_risk_workflow": True,
         },
         "observation_compression": compressed,
         "workflow": {
-            "used_langgraph": has_workflow,
+            "used_langgraph": used_langgraph,
             "workflow_id": workflow.get("workflow_id") if workflow else None,
             "workflow_type": workflow.get("workflow_type") if workflow else None,
+            "graph_name": workflow.get("graph_name") if workflow else None,
+            "node_history": workflow.get("node_history", []) if workflow else [],
             "hitl_required": bool(workflow and workflow.get("pending_action") == "require_approval"),
             "status": workflow.get("status") if workflow else None,
         },
         "degradation": {
-            "degraded": False,
-            "reason": None,
+            "degraded": degraded,
+            "reason": degradation_reason,
             "cost_threshold_exceeded": bool(warnings),
             "warnings": warnings,
+        },
+        "reasoning": {
+            "view": request.reasoning_view,
+            "thinking_requested": request.reasoning_view == "teaching",
+            "reasoning_content_returned": reasoning_content_returned,
+            "source": reasoning_source,
         },
         "safety_boundary": {
             "cost_control_does_not_skip_business_facts": True,
