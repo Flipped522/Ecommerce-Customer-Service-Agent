@@ -1,8 +1,8 @@
 # 电商客服 Agent
 
-当前为**第 39 版 · 失败归因与反馈闭环**。通过 `POST /feedback/submit` 把用户差评绑定到 Trace 与 Eval 证据，归因到具体模块，并将事故回填为新的回归评测用例。
+当前为**第 40 版 · 成本治理**。通过 `cost_summary_v1` 区分轻路径、重路径与常见 FAQ 缓存命中，统计模型调用、RAG/工具次数、Prompt 片段、Observation 压缩和预算告警，同时保留前序 Workflow/HITL 与反馈回归能力。
 
-[第 39 版核心代码](#v39) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
+[第 40 版核心代码](#v40) · [本地运行](#本地运行) · [调试示例](#调试时观察什么) · [代码结构](#代码结构)
 
 ## 版本演进与核心代码
 
@@ -1440,6 +1440,31 @@ def load_cases(self) -> list[dict[str, Any]]:
 
 **当前边界**　`FEEDBACK_RECORDS` 和 `BACKFILLED_CASES` 均保存在进程内存中，服务重启后会清空；回填用例仅用于课程内回归验证，不等同于持久化数据治理平台。反馈归因可以指向 Workflow/HITL 边界问题，但不会替代人工审批或 `POST /chat/resume` 恢复流程。
 
+<a id="v40"></a>
+
+### 第 40 版 · 成本治理
+
+在可观测、回归评测和反馈归因补齐之后，第 40 版加入请求级成本摘要 `cost_summary_v1`，把“一次对话到底走了轻路径、缓存命中还是重 Workflow、消耗了多少估算 Token、是否触发预算告警”直接暴露给调试台和 Trace，同时守住“省钱不能跳过事实查询和 HITL 审批”的红线。
+
+#### 核心代码
+
+1. [常见 FAQ 缓存](code/agents/customer_service_agent.py#L79) 对发票类稳定咨询写入进程内存 `COMMON_HIT_CACHE`（引用 [INVOICE_FAQ](code/rag/knowledge.py#L28)）；再次命中时置 `cache_hit=True`，并在 [compose_grounded_answer](code/agents/customer_service_agent.py#L211) 跳过最终模型生成。高风险售后退款不会进入缓存 shortcut。
+2. [selected_prompt_fragments](code/cost/governance.py#L23) 按意图、引用和工作流状态按需选择 Prompt 片段；[observation_compression](code/cost/governance.py#L34) 计算工具 `output_summary` 压缩前后的估算 Token 节省量（每条只保留不超过 12 Token 的状态与风险摘要）。
+3. [build_cost_summary](code/cost/governance.py#L47) 集中生成 `cost_summary_v1`，统计 `path_type`、`model_calls`、`tool_call_count`、`rag`、`tokens`、`prompt_fragments`、`cache`、`observation_compression` 和预算告警。
+
+```python
+path_type = "cached_faq_light_path" if cache_hit else "langgraph_after_sale_workflow" if has_workflow else "light_react_agent"
+warnings: list[str] = []
+if total_tokens > 160:
+    warnings.append("total_estimated_tokens_over_teaching_budget")
+if len(tool_calls) > 3:
+    warnings.append("tool_call_count_high")
+```
+
+4. [Lesson40Agent.chat](code/agents/customer_service_agent.py#L229) 在响应末尾把 `cost_summary` 写入 `session_state.cost_summary` 与 `cost_recorded` Trace 事件；[Lesson40Agent.resume](code/agents/customer_service_agent.py#L321) 恢复人工审批时也记录轻量 `hitl_resume_path`（`model_calls` 全为 0），避免恢复阶段重跑重链路。
+
+**当前边界**　成本治理不会跳过业务事实查询，也不会绕过 HITL 审批；`COMMON_HIT_CACHE` 仅保存在进程内存中，服务重启后清空。本版输出的是教学级请求成本估算，不等同于真实云账单、预算审批流或完整 FinOps 平台。
+
 
 ## 本地运行
 
@@ -1466,7 +1491,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ## 启动后访问链接
 
 - [Agent 调试后台](http://localhost:5173/) 使用原课程仓库的独立前端；设置其 `frontend/.env.local` 中的 `VITE_AGENT_BASE_URL=http://localhost:8000`、`VITE_ECOMMERCE_BASE_URL=http://127.0.0.1:18081`，重启 Vite。切换前先确认 8000 没有被其他课程 Agent 占用。
-- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"39"}`。
+- [Agent 健康检查](http://localhost:8000/health) 应返回 `{"status":"ok","lesson":"40"}`。
 - [Agent API 文档](http://localhost:8000/docs) 可调用 `POST /feedback/submit`、`POST /eval/run`、`POST /chat` 和 `POST /chat/resume`。
 - [电商后端健康检查](http://127.0.0.1:18081/actuator/health) 应返回 `UP`。
 - [电商管理后台](http://127.0.0.1:18081/admin/) 由本项目 Compose 服务提供。
@@ -1475,47 +1500,46 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 调试时观察什么
 
-先在 [API 文档](http://localhost:8000/docs) 调用 `POST /chat`，生成一条带 Trace 的未发货退款会话：
+先在 [API 文档](http://localhost:8000/docs) 连续调用两次 `POST /chat` 询问发票 FAQ，对比缓存未命中与命中时的成本路径：
 
 ```json
 {
-  "session_id": "demo-39",
+  "session_id": "demo-40-faq",
+  "runtime_user_id": "U1001",
+  "user_message": "订单完成后电子发票什么时候开具？"
+}
+```
+
+重点观察 `session_state.cost_summary`：第一次应为 `path_type="light_react_agent"`、`cache.common_hit_cache=false`；第二次变为 `path_type="cached_faq_light_path"`、`cache.common_hit_cache=true`，且 `model_calls.final_answer=0`、估算 Token 明显下降。
+
+再调用一次未发货退款请求，观察高风险重路径不会走缓存，也不会跳过事实查询与人工审批：
+
+```json
+{
+  "session_id": "demo-40-refund",
   "runtime_user_id": "U1001",
   "user_message": "SO20260601090000008-a1000008 还没发货，我现在能退款吗？"
 }
 ```
 
-再展开 `POST /feedback/submit`，点击 **Try it out**，把反馈绑定到刚才的会话和已有用例：
-
-```json
-{
-  "session_id": "demo-39",
-  "case_id": "unshipped-refund-workflow",
-  "rating": "negative",
-  "user_comment": "还没审批就说已退款成功，不能直接退款",
-  "observed_answer": "您的订单已退款成功，款项已到账。"
-}
-```
-
-重点观察响应里的 `record.trace_event_names`、`record.attributions`（应归因到 `Workflow` 和 `Prompt`）以及 `record.backfilled_case`（自动生成 `feedback-001`，并写入 `forbidden_text` 和期望的审批状态）。
-
-接着调用 `POST /eval/run` 传入 `{}`，观察 `total` 从固定 3 条增加到 4 条，确认刚回填的 `feedback-001` 已经进入回归评测。如需单独回看会话事件，可打开 [demo-39 的 Trace](http://localhost:8000/sessions/demo-39/trace)。评测与聊天可能调用模型并产生费用；进程重启后内存中的 Trace、反馈记录和回填用例都会清空。
+检查 `session_state.cost_summary` 中的 `path_type="langgraph_after_sale_workflow"`、`workflow.hitl_required=true`、`observation_compression`、`degradation.warnings` 以及 `safety_boundary`，并可打开 [demo-40-refund 的 Trace](http://localhost:8000/sessions/demo-40-refund/trace) 查看 `cost_recorded` 事件。`/feedback/submit`、`/eval/run` 与 `/chat/resume` 均继续可用；进程重启后内存中的缓存、Trace、反馈记录和回填用例都会清空。
 
 ## 代码结构
 
 ```text
 code/
 ├── main.py                    # FastAPI 入口
-├── agent_capabilities.json    # 第 39 版能力声明
+├── agent_capabilities.json    # 第 40 版能力声明
 ├── cases.yml                  # 物流、退款审批、提示词注入固定用例
+├── cost/                      # governance.py 计算路径分层、缓存、Observation 压缩与成本摘要
 ├── feedback/                  # attribution.py 负责失败归因与回归用例回填
 ├── evals/                     # runner.py 执行固定与回填用例并汇总报告
-├── agents/                    # Lesson39Agent 对话编排
-├── api/                       # HTTP 路由和请求响应契约（含 /feedback/submit）
+├── agents/                    # Lesson40Agent 对话编排与成本摘要写入
+├── api/                       # HTTP 路由和请求响应契约
 ├── config/                    # 模型配置与电商服务地址
 ├── integrations/              # 电商后端客户端
 ├── models/                    # 回答生成与确定性拒答
-├── rag/                       # 退款政策与引用
+├── rag/                       # 退款政策与发票 FAQ 预置引用
 ├── observability/             # Trace 事件清洗、标准化与会话存储
 ├── state/                     # 审批检查点与幂等记录
 ├── tools/                     # 意图识别、订单详情与物流查询

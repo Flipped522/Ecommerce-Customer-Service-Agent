@@ -24,3 +24,12 @@ REFUND_POLICY = Citation(
     retrieval_stage="pre_retrieval",
     metadata={"policy_id": "refund_before_shipping", "scene_key": "after_sale_refund"},
 )
+
+INVOICE_FAQ = Citation(
+    source="knowledge/payment_invoice_policy.md",
+    title="小哲电商公司发票 FAQ",
+    snippet="电子发票通常在订单完成后 24 小时内开具，可在订单详情页查看和下载。",
+    score=0.9,
+    retrieval_stage="pre_retrieval",
+    metadata={"policy_id": "invoice_issue", "scene_key": "payment_invoice"},
+)

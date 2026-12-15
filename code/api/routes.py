@@ -18,12 +18,12 @@ from pydantic import BaseModel, Field
 
 from api.schemas import *
 from config.settings import CASES_PATH, load_agent_capabilities
-from agents.customer_service_agent import Lesson39Agent
+from agents.customer_service_agent import Lesson40Agent
 from observability.trace import trace_store
 from evals.runner import EvalRunner
 from feedback.attribution import BACKFILLED_CASES, FEEDBACK_RECORDS, FailureAttributor, build_backfilled_case
 
-app = FastAPI(title="Lesson 39 Xiaozhe Agent Failure Attribution Feedback")
+app = FastAPI(title="Lesson 40 Xiaozhe Agent Cost Governance")
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,7 +33,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-agent = Lesson39Agent()
+agent = Lesson40Agent()
 
 eval_runner = EvalRunner(agent, CASES_PATH)
 eval_runner.backfilled_cases = BACKFILLED_CASES
@@ -43,7 +43,7 @@ failure_attributor = FailureAttributor()
 @app.get("/health")
 def health() -> dict[str, str]:
     """提供课程快照健康检查。"""
-    return {"status": "ok", "lesson": "39"}
+    return {"status": "ok", "lesson": "40"}
 
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:

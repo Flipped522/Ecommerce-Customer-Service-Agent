@@ -51,7 +51,7 @@ class TraceEventNormalizer:
         return TraceEvent(
             event_type=event_type,
             timestamp=datetime.now(timezone.utc),
-            agent_mode="lesson-39-failure-attribution-feedback",
+            agent_mode="lesson-40-cost-governance",
             step=step,
             schema_version=TRACE_SCHEMA_VERSION,
             category=category,
@@ -172,7 +172,7 @@ class TraceStore:
         events = self._events.setdefault(session_id, [])
         event = TraceEventNormalizer.normalize(session_id=session_id, event_type=event_type, payload=payload, step=len(events) + 1)
         events.append(event)
-        log_course_event("TRACE_EVENT", event.summary, teaching=event_type in {"runtime_context_built", "context_built", "tool_finished", "rag_pre_retrieved", "workflow_completed", "human_approval_required", "final_answer_generated"}, trace_event=event_type, step=event.step, category=event.category, status=event.status, payload=event.payload)
+        log_course_event("TRACE_EVENT", event.summary, teaching=event_type in {"runtime_context_built", "context_built", "tool_finished", "rag_pre_retrieved", "workflow_completed", "human_approval_required", "cost_recorded"}, trace_event=event_type, step=event.step, category=event.category, status=event.status, payload=event.payload)
         return event
 
     def list(self, session_id: str) -> list[TraceEvent]:
